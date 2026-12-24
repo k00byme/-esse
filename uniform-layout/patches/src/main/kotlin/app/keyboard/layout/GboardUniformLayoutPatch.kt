@@ -28,9 +28,6 @@ val gboardSourceKeyMappingRemapPatch = bytecodePatch(
     extendWith("extensions/uniform-runtime/uniform-runtime.mpe")
 
     execute {
-        // SoftKeyViewsMapper.updateSoftKeyViews(long). The mapper owns the
-        // KeyMappingDef and receives the active state before updating views.
-        // The runtime registers a one-shot pre-draw transform on its root view.
         val updateSoftKeyViews = Fingerprint(
             definingClass = "Lpmz;",
             name = "f",
@@ -51,12 +48,12 @@ val gboardSourceKeyMappingRemapPatch = bytecodePatch(
 }
 
 /**
- * Expands only an exact standalone shortcut at Gboard's commit boundary.
- * This hook is independent of keyboard geometry and source-key remapping.
+ * Expands only after a real word boundary and adds controls to the native
+ * Text correction page. It never rewrites a bare character commit.
  */
 val gboardShortcutExpansionPatch = bytecodePatch(
     name = "Portuguese Shortcut Expansion",
-    description = "Expands exact standalone shortcuts on word commit or separator input, preserves capitalization, and never rewrites a suffix inside a longer word.",
+    description = "Expands exact standalone shortcuts only when a separator confirms the whole word; includes a visible shortcut list and automatic writing profiles.",
     default = true,
 ) {
     compatibleWith(gboardCompatibility)
@@ -81,18 +78,34 @@ val gboardShortcutExpansionPatch = bytecodePatch(
             "invoke-static {p0, p1}, Lapp/keyboard/layout/runtime/ShortcutExpansionRuntime;->expandBeforeCommit(Ljava/lang/Object;Ljava/lang/CharSequence;)Ljava/lang/CharSequence;\nmove-result-object p1",
         )
 
-        val settings = Fingerprint(
+        // Base PreferenceFragment hook: the screen already exists as this argument.
+        val settingsBase = Fingerprint(
             definingClass = "Lcom/google/android/libraries/inputmethod/preferencewidgets/CommonPreferenceFragment;",
             name = "az",
             returnType = "V",
             parameters = listOf("Landroidx/preference/PreferenceScreen;"),
         )
-        check(settings.method.implementation != null) {
+        check(settingsBase.method.implementation != null) {
             "CommonPreferenceFragment preference hook has no implementation"
         }
-        settings.method.addInstructions(
+        settingsBase.method.addInstructions(
             0,
             "invoke-static {p0, p1}, Lapp/keyboard/layout/runtime/ShortcutExpansionRuntime;->attachSettingsPreference(Ljava/lang/Object;Ljava/lang/Object;)V",
+        )
+
+        // Concrete Gboard Text correction page: retry using its live PreferenceScreen.
+        val textCorrectionPage = Fingerprint(
+            definingClass = "Lcom/google/android/apps/inputmethod/latin/preference/AutoCorrectionSettingsFragment;",
+            name = "ac",
+            returnType = "V",
+            parameters = emptyList(),
+        )
+        check(textCorrectionPage.method.implementation != null) {
+            "AutoCorrectionSettingsFragment settings hook has no implementation"
+        }
+        textCorrectionPage.method.addInstructions(
+            0,
+            "invoke-static {p0}, Lapp/keyboard/layout/runtime/ShortcutExpansionRuntime;->attachSettingsPreferenceFromFragment(Ljava/lang/Object;)V",
         )
     }
 }
