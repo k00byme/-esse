@@ -2,12 +2,12 @@ name: Build Gboard Uniform Layout Morphe patch
 
 on:
   push:
-    branches: [rewrite/uniform-layout-clean, rewrite/qwerty-visual-action-remap, rewrite/source-key-mapping-remap]
+    branches: [main, rewrite/uniform-layout-clean, rewrite/qwerty-visual-action-remap, rewrite/source-key-mapping-remap]
     paths:
       - "uniform-layout/**"
       - ".github/workflows/uniform-layout-build.yml"
   pull_request:
-    branches: [rewrite/source-key-mapping-remap]
+    branches: [main, rewrite/source-key-mapping-remap]
   workflow_dispatch:
 
 permissions:
@@ -30,8 +30,8 @@ jobs:
       - name: Build clean uniform-layout Morphe bundle
         run: gradle -p uniform-layout buildAndroid --no-daemon --console=plain --stacktrace
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: \${{ github.actor }}
       - name: Upload the single .mpp bundle
         uses: actions/upload-artifact@v4
         with:
