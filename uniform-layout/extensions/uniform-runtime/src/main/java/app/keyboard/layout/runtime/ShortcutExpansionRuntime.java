@@ -179,7 +179,7 @@ public final class ShortcutExpansionRuntime {
         return MODE_CASUAL;
     }
 
-    private static Map<String, String> getStoredShortcuts(Context context) {
+    private static LinkedHashMap<String, String> getStoredShortcuts(Context context) {
         SharedPreferences prefs = preferences(context);
         String raw = prefs.getString(MAPPINGS_KEY, null);
         return raw == null ? defaultMappings() : ShortcutExpansionRules.parseMappings(raw);
