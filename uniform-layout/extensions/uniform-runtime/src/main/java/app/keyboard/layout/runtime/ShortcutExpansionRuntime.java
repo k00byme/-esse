@@ -41,7 +41,6 @@ public final class ShortcutExpansionRuntime {
     private static final String CATEGORY_KEY = "gboard_custom_shortcuts_category";
     private static final String LIST_KEY = "gboard_custom_shortcuts_list";
     private static final String MANAGE_KEY = "gboard_custom_shortcuts_manage";
-    private static final String ADD_KEY = "gboard_custom_shortcuts_add";
     private static final String MODE_PREF_KEY = "gboard_custom_shortcuts_mode";
     private static final String MODULES_KEY = "shortcut_writing_modules_v1";
     private static final String MODULE_ADD_KEY = "gboard_custom_writing_module_add";
@@ -54,6 +53,8 @@ public final class ShortcutExpansionRuntime {
 
     private static volatile Map<String, String> shortcutCache;
     private static volatile String shortcutCacheMode;
+    private static volatile String moduleCacheSource;
+    private static volatile List<ShortcutExpansionRules.CustomModule> moduleCache;
     private static volatile boolean settingsDialogVisible;
     private static volatile WeakReference<Context> settingsContext = new WeakReference<>(null);
 
@@ -280,24 +281,45 @@ public final class ShortcutExpansionRuntime {
         } catch (Throwable error) {
             Log.e(TAG, "Could not save custom writing modules.", error);
         }
+        moduleCacheSource = null;
+        moduleCache = null;
     }
 
     private static List<ShortcutExpansionRules.CustomModule> getCustomModules(Context context) {
-        List<ShortcutExpansionRules.CustomModule> result = new ArrayList<>();
-        JSONArray stored = getStoredModules(context);
-        int limit = Math.min(stored.length(), 30);
-        for (int i = 0; i < limit; i++) {
-            JSONObject item = stored.optJSONObject(i);
-            if (item == null || !item.optBoolean("enabled", true)) continue;
+        String raw = preferences(context).getString(MODULES_KEY, "[]");
+        if (raw == null) raw = "[]";
+        List<ShortcutExpansionRules.CustomModule> cached = moduleCache;
+        if (cached != null && raw.equals(moduleCacheSource)) return cached;
+
+        synchronized (ShortcutExpansionRuntime.class) {
+            cached = moduleCache;
+            if (cached != null && raw.equals(moduleCacheSource)) return cached;
+
+            List<ShortcutExpansionRules.CustomModule> result = new ArrayList<>();
+            JSONArray stored;
             try {
-                result.add(ShortcutExpansionRules.compileModule(
-                        item.optString("title", "Módulo " + (i + 1)),
-                        item.optString("code", "")));
+                stored = new JSONArray(raw);
             } catch (Throwable error) {
-                Log.w(TAG, "Skipping invalid custom writing module at index " + i, error);
+                Log.w(TAG, "Could not parse custom writing modules.", error);
+                stored = new JSONArray();
             }
+
+            int limit = Math.min(stored.length(), 30);
+            for (int i = 0; i < limit; i++) {
+                JSONObject item = stored.optJSONObject(i);
+                if (item == null || !item.optBoolean("enabled", true)) continue;
+                try {
+                    result.add(ShortcutExpansionRules.compileModule(
+                            item.optString("title", "Módulo " + (i + 1)),
+                            item.optString("code", "")));
+                } catch (Throwable error) {
+                    Log.w(TAG, "Skipping invalid custom writing module at index " + i, error);
+                }
+            }
+            moduleCacheSource = raw;
+            moduleCache = Collections.unmodifiableList(result);
+            return moduleCache;
         }
-        return result;
     }
 
     private static void saveWritingMode(Context context, String mode) {
@@ -573,61 +595,6 @@ public final class ShortcutExpansionRuntime {
         } catch (Throwable error) {
             settingsDialogVisible = false;
             Log.e(TAG, "Could not open the writing-mode selector.", error);
-        }
-    }
-
-    private static void openAddShortcutDialog(Context context) {
-        if (context == null || settingsDialogVisible) return;
-        try {
-            LinearLayout fields = new LinearLayout(context);
-            fields.setOrientation(LinearLayout.VERTICAL);
-            fields.setPadding(24, 12, 24, 4);
-
-            EditText shortcut = new EditText(context);
-            shortcut.setSingleLine(true);
-            shortcut.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-            shortcut.setHint("Abreviação (ex.: vc)");
-            fields.addView(shortcut, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-            EditText expansion = new EditText(context);
-            expansion.setSingleLine(false);
-            expansion.setMinLines(2);
-            expansion.setMaxLines(4);
-            expansion.setInputType(InputType.TYPE_CLASS_TEXT
-                    | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-            expansion.setHint("Texto completo (ex.: você)");
-            fields.addView(expansion, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-            AlertDialog dialog = new AlertDialog.Builder(context)
-                    .setTitle("Adicionar abreviação")
-                    .setMessage("A substituição acontece após espaço ou pontuação.")
-                    .setView(fields)
-                    .setNegativeButton("Cancelar", null)
-                    .setPositiveButton("Salvar", (d, which) -> {
-                        String key = shortcut.getText().toString().trim().toLowerCase(Locale.ROOT);
-                        String value = expansion.getText().toString().trim();
-                        if (!ShortcutExpansionRules.isValidShortcut(key)
-                                || value.isEmpty() || value.length() > 120) {
-                            Toast.makeText(context,
-                                    "Confira a abreviação e o texto de substituição.",
-                                    Toast.LENGTH_LONG).show();
-                            return;
-                        }
-
-                        LinkedHashMap<String, String> saved = getStoredShortcuts(context);
-                        saved.put(key, value);
-                        saveMappings(context, ShortcutExpansionRules.formatMappings(saved));
-                        Toast.makeText(context, "Abreviação salva", Toast.LENGTH_SHORT).show();
-                    })
-                    .create();
-            settingsDialogVisible = true;
-            dialog.setOnDismissListener(d -> settingsDialogVisible = false);
-            dialog.show();
-        } catch (Throwable error) {
-            settingsDialogVisible = false;
-            Log.e(TAG, "Could not open the add-shortcut dialog.", error);
         }
     }
 
