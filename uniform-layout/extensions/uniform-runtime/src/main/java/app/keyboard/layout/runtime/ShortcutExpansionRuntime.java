@@ -68,7 +68,6 @@ public final class ShortcutExpansionRuntime {
             if (context == null || !isExpansionEnabled(context)) return incoming;
 
             Map<String, String> mappings = getShortcuts(context);
-            if (mappings.isEmpty()) return incoming;
             String committed = incoming.toString();
 
             // A suggestion may be committed together with its trailing space.
