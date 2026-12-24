@@ -155,11 +155,13 @@ final class ShortcutExpansionRules {
             if (casualPhrase != null) return casualPhrase;
         }
 
-        ToneCandidate phrase = findRule(content, GRAMMATICAL_PHRASE_RULES);
-        if (phrase != null) return phrase;
+        if (!"casual".equals(mode)) {
+            ToneCandidate phrase = findRule(content, GRAMMATICAL_PHRASE_RULES);
+            if (phrase != null) return phrase;
+        }
 
         if ("refined".equals(mode)) {
-            phrase = findRule(content, REFINED_PHRASE_RULES);
+            ToneCandidate phrase = findRule(content, REFINED_PHRASE_RULES);
             if (phrase != null) return phrase;
         }
 
