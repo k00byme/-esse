@@ -60,9 +60,12 @@ final class ShortcutExpansionRules {
             new Rule("(?<![\\p{L}\\p{N}_])(?:para|pra)\\s+mim\\s+fazer$", "para eu fazer")
     };
 
+    private static final Rule[] CASUAL_PHRASE_RULES = {
+            new Rule("(?<![\\p{L}\\p{N}_])está\\s+bem$", "tá bem")
+    };
+
     private static final Rule[] REFINED_PHRASE_RULES = {
-            new Rule("(?<![\\p{L}\\p{N}_])tá\\s+bom$", "está bem"),
-            new Rule("(?<![\\p{L}\\p{N}_])ta\\s+bom$", "está bem")
+            new Rule("(?<![\\p{L}\\p{N}_])(?:tá|ta|está)\\s+bom$", "está bem")
     };
 
     private ShortcutExpansionRules() {}
@@ -132,7 +135,9 @@ final class ShortcutExpansionRules {
      */
     static ToneCandidate findWritingToneCandidate(String text, String mode) {
         if (text == null || text.isEmpty()
-                || (!"grammatical".equals(mode) && !"refined".equals(mode))) {
+                || (!"casual".equals(mode)
+                    && !"grammatical".equals(mode)
+                    && !"refined".equals(mode))) {
             return null;
         }
 
@@ -145,6 +150,11 @@ final class ShortcutExpansionRules {
         if (end == 0) return null;
 
         String content = text.substring(0, end);
+        if ("casual".equals(mode)) {
+            ToneCandidate casualPhrase = findRule(content, CASUAL_PHRASE_RULES);
+            if (casualPhrase != null) return casualPhrase;
+        }
+
         ToneCandidate phrase = findRule(content, GRAMMATICAL_PHRASE_RULES);
         if (phrase != null) return phrase;
 
@@ -162,9 +172,14 @@ final class ShortcutExpansionRules {
         if (start == end) return null;
 
         String token = text.substring(start, end).toLowerCase(Locale.ROOT);
-        String replacement = grammaticalWordReplacement(token);
-        if (replacement == null && "refined".equals(mode)) {
-            replacement = refinedWordReplacement(token);
+        String replacement;
+        if ("casual".equals(mode)) {
+            replacement = casualWordReplacement(token);
+        } else {
+            replacement = grammaticalWordReplacement(token);
+            if (replacement == null && "refined".equals(mode)) {
+                replacement = refinedWordReplacement(token);
+            }
         }
         return replacement == null ? null
                 : new ToneCandidate(start, end, text.substring(start, end), replacement);
@@ -182,6 +197,16 @@ final class ShortcutExpansionRules {
             }
         }
         return null;
+    }
+
+    private static String casualWordReplacement(String token) {
+        switch (token) {
+            case "estou": return "tô";
+            case "está": return "tá";
+            case "para": return "pra";
+            case "você": return "cê";
+            default: return null;
+        }
     }
 
     private static String grammaticalWordReplacement(String token) {
@@ -268,7 +293,7 @@ final class ShortcutExpansionRules {
         if ("refined".equals(mode)) {
             return "Aplica as regras gramaticais e padroniza abreviações como mto, dps, hj e agr.";
         }
-        return "Preserva formas coloquiais e aplica somente suas abreviações personalizadas.";
+        return "Converte formas neutras em coloquiais: estou → tô, está → tá, para → pra e você → cê.";
     }
 
     static boolean isSeparatorOnly(CharSequence text) {
