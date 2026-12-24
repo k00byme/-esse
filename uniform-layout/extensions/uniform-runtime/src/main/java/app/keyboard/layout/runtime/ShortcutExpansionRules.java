@@ -3,8 +3,10 @@ package app.keyboard.layout.runtime;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
-/** Pure text rules shared by the Android InputConnection runtime and local tests. */
+/** Deterministic local rules for shortcut expansion and Portuguese writing profiles. */
 final class ShortcutExpansionRules {
     static final class Candidate {
         final int start;
@@ -19,6 +21,49 @@ final class ShortcutExpansionRules {
             this.replacement = replacement;
         }
     }
+
+    static final class ToneCandidate {
+        final int start;
+        final int end;
+        final String source;
+        final String replacement;
+
+        ToneCandidate(int start, int end, String source, String replacement) {
+            this.start = start;
+            this.end = end;
+            this.source = source;
+            this.replacement = replacement;
+        }
+    }
+
+    private static final int REGEX_FLAGS = Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE;
+
+    private static final class Rule {
+        final Pattern pattern;
+        final String replacement;
+
+        Rule(String expression, String replacement) {
+            this.pattern = Pattern.compile(expression, REGEX_FLAGS);
+            this.replacement = replacement;
+        }
+    }
+
+    private static final Rule[] GRAMMATICAL_PHRASE_RULES = {
+            new Rule("(?<![\\p{L}\\p{N}_])a\\s+gente\\s+vamos$", "a gente vai"),
+            new Rule("(?<![\\p{L}\\p{N}_])eu\\s+vamos$", "eu vou"),
+            new Rule("(?<![\\p{L}\\p{N}_])nós\\s+vai$", "nós vamos"),
+            new Rule("(?<![\\p{L}\\p{N}_])eles\\s+vai$", "eles vão"),
+            new Rule("(?<![\\p{L}\\p{N}_])elas\\s+vai$", "elas vão"),
+            new Rule("(?<![\\p{L}\\p{N}_])você\\s+vão$", "você vai"),
+            new Rule("(?<![\\p{L}\\p{N}_])mais\\s+melhor$", "melhor"),
+            new Rule("(?<![\\p{L}\\p{N}_])menas$", "menos"),
+            new Rule("(?<![\\p{L}\\p{N}_])(?:para|pra)\\s+mim\\s+fazer$", "para eu fazer")
+    };
+
+    private static final Rule[] REFINED_PHRASE_RULES = {
+            new Rule("(?<![\\p{L}\\p{N}_])tá\\s+bom$", "está bem"),
+            new Rule("(?<![\\p{L}\\p{N}_])ta\\s+bom$", "está bem")
+    };
 
     private ShortcutExpansionRules() {}
 
@@ -80,30 +125,133 @@ final class ShortcutExpansionRules {
         return new Candidate(start, end, token, replacement);
     }
 
+    /**
+     * Applies local writing-profile rules to the final complete word or phrase.
+     * It is called only after a word boundary, so normal in-progress typing is
+     * never rewritten.
+     */
+    static ToneCandidate findWritingToneCandidate(String text, String mode) {
+        if (text == null || text.isEmpty()
+                || (!"grammatical".equals(mode) && !"refined".equals(mode))) {
+            return null;
+        }
+
+        int end = text.length();
+        while (end > 0) {
+            int cp = text.codePointBefore(end);
+            if (!isSeparatorCodePoint(cp)) break;
+            end -= Character.charCount(cp);
+        }
+        if (end == 0) return null;
+
+        String content = text.substring(0, end);
+        ToneCandidate phrase = findRule(content, GRAMMATICAL_PHRASE_RULES);
+        if (phrase != null) return phrase;
+
+        if ("refined".equals(mode)) {
+            phrase = findRule(content, REFINED_PHRASE_RULES);
+            if (phrase != null) return phrase;
+        }
+
+        int start = end;
+        while (start > 0) {
+            int cp = text.codePointBefore(start);
+            if (!isWordCodePoint(cp)) break;
+            start -= Character.charCount(cp);
+        }
+        if (start == end) return null;
+
+        String token = text.substring(start, end).toLowerCase(Locale.ROOT);
+        String replacement = grammaticalWordReplacement(token);
+        if (replacement == null && "refined".equals(mode)) {
+            replacement = refinedWordReplacement(token);
+        }
+        return replacement == null ? null
+                : new ToneCandidate(start, end, text.substring(start, end), replacement);
+    }
+
+    private static ToneCandidate findRule(String content, Rule[] rules) {
+        for (Rule rule : rules) {
+            Matcher matcher = rule.pattern.matcher(content);
+            if (matcher.find() && matcher.end() == content.length()) {
+                return new ToneCandidate(
+                        matcher.start(),
+                        matcher.end(),
+                        content.substring(matcher.start(), matcher.end()),
+                        rule.replacement);
+            }
+        }
+        return null;
+    }
+
+    private static String grammaticalWordReplacement(String token) {
+        switch (token) {
+            case "to":
+            case "tô": return "estou";
+            case "ta":
+            case "tá": return "está";
+            case "cê": return "você";
+            case "pra": return "para";
+            case "pro": return "para o";
+            case "pq": return "porque";
+            case "q": return "que";
+            case "tb":
+            case "tbm": return "também";
+            default: return null;
+        }
+    }
+
+    private static String refinedWordReplacement(String token) {
+        switch (token) {
+            case "mto":
+            case "mt": return "muito";
+            case "dps": return "depois";
+            case "hj": return "hoje";
+            case "agr": return "agora";
+            case "qnd": return "quando";
+            case "blz": return "tudo certo";
+            case "vlw": return "agradeço";
+            default: return null;
+        }
+    }
+
     /** Applies lowercase, Title Case, or ALL CAPS from the shortcut to its expansion. */
     static String adjustCase(String source, String replacement) {
         if (source == null || source.isEmpty() || replacement == null || replacement.isEmpty()) {
             return replacement;
         }
-        String lower = source.toLowerCase(Locale.ROOT);
-        String upper = source.toUpperCase(Locale.ROOT);
-        if (!source.equals(lower) && source.equals(upper)) return replacement.toUpperCase(Locale.ROOT);
-        if (source.equals(lower)) return replacement.toLowerCase(Locale.ROOT);
 
+        String lower = source.toLowerCase(Locale.ROOT);
+        int letterCount = 0;
+        boolean allLettersUpper = true;
         int firstLetter = -1;
         boolean restLower = true;
+
         for (int offset = 0; offset < source.length();) {
             int cp = source.codePointAt(offset);
             if (Character.isLetter(cp)) {
-                if (firstLetter < 0) firstLetter = cp;
-                else if (Character.isUpperCase(cp) || Character.isTitleCase(cp)) {
+                letterCount++;
+                if (!Character.isUpperCase(cp) && !Character.isTitleCase(cp)) {
+                    allLettersUpper = false;
+                }
+                if (firstLetter < 0) {
+                    firstLetter = cp;
+                } else if (Character.isUpperCase(cp) || Character.isTitleCase(cp)) {
                     restLower = false;
-                    break;
                 }
             }
             offset += Character.charCount(cp);
         }
-        if (firstLetter >= 0 && (Character.isUpperCase(firstLetter) || Character.isTitleCase(firstLetter))
+
+        // A single capital letter is usually Gboard's sentence auto-capitalization,
+        // not Caps Lock. Require at least two uppercase letters for ALL CAPS.
+        if (letterCount > 1 && allLettersUpper) {
+            return replacement.toUpperCase(Locale.ROOT);
+        }
+        if (source.equals(lower)) return replacement.toLowerCase(Locale.ROOT);
+
+        if (firstLetter >= 0
+                && (Character.isUpperCase(firstLetter) || Character.isTitleCase(firstLetter))
                 && restLower) {
             String value = replacement.toLowerCase(Locale.ROOT);
             int cp = value.codePointAt(0);
@@ -111,6 +259,16 @@ final class ShortcutExpansionRules {
                     + value.substring(Character.charCount(cp));
         }
         return replacement;
+    }
+
+    static String writingModeDescription(String mode) {
+        if ("grammatical".equals(mode)) {
+            return "Normaliza tô/tá/pra e corrige concordâncias simples, como “a gente vamos” → “a gente vai”.";
+        }
+        if ("refined".equals(mode)) {
+            return "Aplica as regras gramaticais e padroniza abreviações como mto, dps, hj e agr.";
+        }
+        return "Preserva formas coloquiais e aplica somente suas abreviações personalizadas.";
     }
 
     static boolean isSeparatorOnly(CharSequence text) {

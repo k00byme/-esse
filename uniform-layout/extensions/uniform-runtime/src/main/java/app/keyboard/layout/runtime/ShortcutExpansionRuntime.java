@@ -8,6 +8,7 @@ import android.text.InputType;
 import android.util.Log;
 import android.view.inputmethod.InputConnection;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -32,6 +33,7 @@ public final class ShortcutExpansionRuntime {
     private static final String CATEGORY_KEY = "gboard_custom_shortcuts_category";
     private static final String LIST_KEY = "gboard_custom_shortcuts_list";
     private static final String MANAGE_KEY = "gboard_custom_shortcuts_manage";
+    private static final String ADD_KEY = "gboard_custom_shortcuts_add";
     private static final String MODE_PREF_KEY = "gboard_custom_shortcuts_mode";
     private static final int CONTEXT_WINDOW = 256;
 
@@ -80,6 +82,15 @@ public final class ShortcutExpansionRuntime {
                         + replacement + committed.substring(sameCommit.end);
             }
 
+            ShortcutExpansionRules.ToneCandidate sameCommitTone =
+                    ShortcutExpansionRules.findWritingToneCandidate(committed, getWritingMode(context));
+            if (sameCommitTone != null) {
+                String replacement = ShortcutExpansionRules.adjustCase(
+                        sameCommitTone.source, sameCommitTone.replacement);
+                return committed.substring(0, sameCommitTone.start)
+                        + replacement + committed.substring(sameCommitTone.end);
+            }
+
             // Ordinary character commits such as "m", "d" or "s" stop here.
             // Only an actual space/punctuation commit can inspect text before the cursor.
             if (!ShortcutExpansionRules.isSeparatorOnly(committed)) return incoming;
@@ -106,15 +117,28 @@ public final class ShortcutExpansionRuntime {
 
             String token = textBefore.substring(tokenStart, tokenEnd);
             String replacement = mappings.get(token.toLowerCase(Locale.ROOT));
-            if (replacement == null || replacement.trim().isEmpty()) return incoming;
+            if (replacement != null && !replacement.trim().isEmpty()) {
+                String adjusted = ShortcutExpansionRules.adjustCase(token, replacement);
+                if (adjusted.equals(token)) return incoming;
 
-            String adjusted = ShortcutExpansionRules.adjustCase(token, replacement);
-            if (adjusted.equals(token)) return incoming;
+                int codePointLength = token.codePointCount(0, token.length());
+                boolean deleted = connection.deleteSurroundingTextInCodePoints(codePointLength, 0);
+                if (!deleted) {
+                    Log.w(TAG, "InputConnection refused deletion of a complete shortcut.");
+                    return incoming;
+                }
+                return adjusted + committed;
+            }
 
-            int codePointLength = token.codePointCount(0, token.length());
+            ShortcutExpansionRules.ToneCandidate tone =
+                    ShortcutExpansionRules.findWritingToneCandidate(textBefore, getWritingMode(context));
+            if (tone == null || tone.end != textBefore.length()) return incoming;
+
+            String adjusted = ShortcutExpansionRules.adjustCase(tone.source, tone.replacement);
+            int codePointLength = tone.source.codePointCount(0, tone.source.length());
             boolean deleted = connection.deleteSurroundingTextInCodePoints(codePointLength, 0);
             if (!deleted) {
-                Log.w(TAG, "InputConnection refused deletion of a complete shortcut.");
+                Log.w(TAG, "InputConnection refused deletion of a complete writing-rule match.");
                 return incoming;
             }
             return adjusted + committed;
@@ -169,8 +193,7 @@ public final class ShortcutExpansionRuntime {
 
         synchronized (ShortcutExpansionRuntime.class) {
             if (shortcutCache == null || !mode.equals(shortcutCacheMode)) {
-                LinkedHashMap<String, String> combined = builtInMappings(mode);
-                combined.putAll(getStoredShortcuts(context));
+                LinkedHashMap<String, String> combined = getStoredShortcuts(context);
                 shortcutCache = Collections.unmodifiableMap(combined);
                 shortcutCacheMode = mode;
             }
@@ -183,33 +206,6 @@ public final class ShortcutExpansionRuntime {
         defaults.put("vc", "você");
         defaults.put("dnv", "de novo");
         return defaults;
-    }
-
-    private static LinkedHashMap<String, String> builtInMappings(String mode) {
-        LinkedHashMap<String, String> result = new LinkedHashMap<>();
-        if (MODE_GRAMMATICAL.equals(mode) || MODE_REFINED.equals(mode)) {
-            result.put("to", "estou");
-            result.put("tô", "estou");
-            result.put("ta", "está");
-            result.put("tá", "está");
-            result.put("tb", "também");
-            result.put("tbm", "também");
-            result.put("pq", "porque");
-            result.put("q", "que");
-        }
-        if (MODE_REFINED.equals(mode)) {
-            result.put("cê", "você");
-            result.put("pra", "para");
-            result.put("pro", "para o");
-            result.put("mto", "muito");
-            result.put("mt", "muito");
-            result.put("dps", "depois");
-            result.put("hj", "hoje");
-            result.put("agr", "agora");
-            result.put("qnd", "quando");
-            result.put("blz", "tudo bem");
-        }
-        return result;
     }
 
     private static void saveExpansionEnabled(Context context, boolean enabled) {
@@ -298,12 +294,21 @@ public final class ShortcutExpansionRuntime {
             installClickListener(list, context, "list");
             addPreference(category, preferenceClass, list);
 
+            Object add = preferenceClass.getConstructor(Context.class).newInstance(context);
+            setPreference(add, "setKey", new Class<?>[]{String.class}, ADD_KEY);
+            setPreference(add, "setTitle", new Class<?>[]{CharSequence.class},
+                    "Adicionar abreviação");
+            setPreference(add, "setSummary", new Class<?>[]{CharSequence.class},
+                    "Cadastre uma abreviação e seu texto de substituição.");
+            installClickListener(add, context, "add");
+            addPreference(category, preferenceClass, add);
+
             Object manage = preferenceClass.getConstructor(Context.class).newInstance(context);
             setPreference(manage, "setKey", new Class<?>[]{String.class}, MANAGE_KEY);
             setPreference(manage, "setTitle", new Class<?>[]{CharSequence.class},
-                    "Gerenciar abreviações");
+                    "Editar ou remover abreviações");
             setPreference(manage, "setSummary", new Class<?>[]{CharSequence.class},
-                    "Uma regra por linha: abreviação = texto completo.");
+                    "Edite as regras existentes ou remova uma linha para excluir.");
             installClickListener(manage, context, "manage");
             addPreference(category, preferenceClass, manage);
 
@@ -396,6 +401,7 @@ public final class ShortcutExpansionRuntime {
                         Context active = settingsContext.get();
                         Context target = active != null ? active : context;
                         if ("list".equals(action)) openListDialog(target);
+                        else if ("add".equals(action)) openAddShortcutDialog(target);
                         else if ("mode".equals(action)) openModePicker(target, preference);
                         else openEditor(target);
                         return Boolean.TRUE;
@@ -425,8 +431,14 @@ public final class ShortcutExpansionRuntime {
     private static void openListDialog(Context context) {
         if (context == null || settingsDialogVisible) return;
         try {
-            String value = ShortcutExpansionRules.formatMappings(getShortcuts(context));
-            if (value.trim().isEmpty()) value = "Nenhuma abreviação cadastrada neste modo.";
+            String mappings = ShortcutExpansionRules.formatMappings(getShortcuts(context));
+            String value = "Abreviações personalizadas:\n" + mappings
+                    + "\n\nRegras do perfil selecionado:\n"
+                    + ShortcutExpansionRules.writingModeDescription(getWritingMode(context));
+            if (mappings.trim().isEmpty()) {
+                value = "Nenhuma abreviação personalizada cadastrada.\n\n"
+                        + ShortcutExpansionRules.writingModeDescription(getWritingMode(context));
+            }
             TextView body = new TextView(context);
             body.setText(value);
             body.setTextIsSelectable(true);
@@ -449,13 +461,7 @@ public final class ShortcutExpansionRuntime {
     }
 
     private static String modeSummary(String mode) {
-        if (MODE_GRAMMATICAL.equals(mode)) {
-            return "Gramatical: amplia contrações comuns e mantém a autocorreção do Gboard.";
-        }
-        if (MODE_REFINED.equals(mode)) {
-            return "Refinado: normaliza mais abreviações e vocabulário informal.";
-        }
-        return "Casual: expande suas abreviações sem formalizar o restante.";
+        return ShortcutExpansionRules.writingModeDescription(mode);
     }
 
     private static void openModePicker(Context context, Object preference) {
@@ -489,6 +495,61 @@ public final class ShortcutExpansionRuntime {
         }
     }
 
+    private static void openAddShortcutDialog(Context context) {
+        if (context == null || settingsDialogVisible) return;
+        try {
+            LinearLayout fields = new LinearLayout(context);
+            fields.setOrientation(LinearLayout.VERTICAL);
+            fields.setPadding(24, 12, 24, 4);
+
+            EditText shortcut = new EditText(context);
+            shortcut.setSingleLine(true);
+            shortcut.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            shortcut.setHint("Abreviação (ex.: vc)");
+            fields.addView(shortcut, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            EditText expansion = new EditText(context);
+            expansion.setSingleLine(false);
+            expansion.setMinLines(2);
+            expansion.setMaxLines(4);
+            expansion.setInputType(InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            expansion.setHint("Texto completo (ex.: você)");
+            fields.addView(expansion, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            AlertDialog dialog = new AlertDialog.Builder(context)
+                    .setTitle("Adicionar abreviação")
+                    .setMessage("A substituição acontece após espaço ou pontuação.")
+                    .setView(fields)
+                    .setNegativeButton("Cancelar", null)
+                    .setPositiveButton("Salvar", (d, which) -> {
+                        String key = shortcut.getText().toString().trim().toLowerCase(Locale.ROOT);
+                        String value = expansion.getText().toString().trim();
+                        if (!ShortcutExpansionRules.isValidShortcut(key)
+                                || value.isEmpty() || value.length() > 120) {
+                            Toast.makeText(context,
+                                    "Confira a abreviação e o texto de substituição.",
+                                    Toast.LENGTH_LONG).show();
+                            return;
+                        }
+
+                        LinkedHashMap<String, String> saved = getStoredShortcuts(context);
+                        saved.put(key, value);
+                        saveMappings(context, ShortcutExpansionRules.formatMappings(saved));
+                        Toast.makeText(context, "Abreviação salva", Toast.LENGTH_SHORT).show();
+                    })
+                    .create();
+            settingsDialogVisible = true;
+            dialog.setOnDismissListener(d -> settingsDialogVisible = false);
+            dialog.show();
+        } catch (Throwable error) {
+            settingsDialogVisible = false;
+            Log.e(TAG, "Could not open the add-shortcut dialog.", error);
+        }
+    }
+
     private static void openEditor(Context context) {
         if (context == null || settingsDialogVisible) return;
         try {
@@ -504,7 +565,7 @@ public final class ShortcutExpansionRuntime {
 
             AlertDialog dialog = new AlertDialog.Builder(context)
                     .setTitle("Gerenciar abreviações")
-                    .setMessage("Uma regra por linha. Use: abreviação = texto completo.")
+                    .setMessage("Uma regra por linha: abreviação = texto completo. Para remover uma regra, apague a linha correspondente.")
                     .setView(editor)
                     .setNegativeButton("Cancelar", null)
                     .setPositiveButton("Salvar", (d, which) -> {
