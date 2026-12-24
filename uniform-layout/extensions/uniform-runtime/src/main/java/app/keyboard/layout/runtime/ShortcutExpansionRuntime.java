@@ -4,14 +4,20 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
 import android.util.Log;
 import android.view.inputmethod.InputConnection;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
@@ -19,7 +25,9 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.lang.ref.WeakReference;
 import java.util.Collections;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -35,6 +43,9 @@ public final class ShortcutExpansionRuntime {
     private static final String MANAGE_KEY = "gboard_custom_shortcuts_manage";
     private static final String ADD_KEY = "gboard_custom_shortcuts_add";
     private static final String MODE_PREF_KEY = "gboard_custom_shortcuts_mode";
+    private static final String MODULES_KEY = "shortcut_writing_modules_v1";
+    private static final String MODULE_ADD_KEY = "gboard_custom_writing_module_add";
+    private static final String MODULE_MANAGE_KEY = "gboard_custom_writing_module_manage";
     private static final int CONTEXT_WINDOW = 256;
 
     private static final String MODE_CASUAL = "casual";
@@ -70,24 +81,34 @@ public final class ShortcutExpansionRuntime {
             Map<String, String> mappings = getShortcuts(context);
             String committed = incoming.toString();
 
-            // A suggestion may be committed together with its trailing space.
-            // This path still requires a real separator after the entire token.
-            ShortcutExpansionRules.Candidate sameCommit =
-                    ShortcutExpansionRules.findTrailingWordCandidate(committed, mappings);
-            if (sameCommit != null) {
-                String replacement = ShortcutExpansionRules.adjustCase(
-                        sameCommit.token, sameCommit.replacement);
-                return committed.substring(0, sameCommit.start)
-                        + replacement + committed.substring(sameCommit.end);
-            }
+            // Do not inspect or rewrite a commit until its final character is a
+            // real separator. Gboard also calls commitText for individual letters.
+            if (ShortcutExpansionRules.hasTrailingSeparator(committed)) {
+                ShortcutExpansionRules.Candidate sameCommit =
+                        ShortcutExpansionRules.findTrailingWordCandidate(committed, mappings);
+                if (sameCommit != null) {
+                    String replacement = ShortcutExpansionRules.adjustCase(
+                            sameCommit.token, sameCommit.replacement);
+                    return committed.substring(0, sameCommit.start)
+                            + replacement + committed.substring(sameCommit.end);
+                }
 
-            ShortcutExpansionRules.ToneCandidate sameCommitTone =
-                    ShortcutExpansionRules.findWritingToneCandidate(committed, getWritingMode(context));
-            if (sameCommitTone != null) {
-                String replacement = ShortcutExpansionRules.adjustCase(
-                        sameCommitTone.source, sameCommitTone.replacement);
-                return committed.substring(0, sameCommitTone.start)
-                        + replacement + committed.substring(sameCommitTone.end);
+                ShortcutExpansionRules.ModuleCandidate sameCommitModule =
+                        ShortcutExpansionRules.findModuleCandidate(committed, getCustomModules(context));
+                if (sameCommitModule != null) {
+                    return committed.substring(0, sameCommitModule.start)
+                            + sameCommitModule.replacement
+                            + committed.substring(sameCommitModule.end);
+                }
+
+                ShortcutExpansionRules.ToneCandidate sameCommitTone =
+                        ShortcutExpansionRules.findWritingToneCandidate(committed, getWritingMode(context));
+                if (sameCommitTone != null) {
+                    String replacement = ShortcutExpansionRules.adjustCase(
+                            sameCommitTone.source, sameCommitTone.replacement);
+                    return committed.substring(0, sameCommitTone.start)
+                            + replacement + committed.substring(sameCommitTone.end);
+                }
             }
 
             // Ordinary character commits such as "m", "d" or "s" stop here.
@@ -127,6 +148,18 @@ public final class ShortcutExpansionRuntime {
                     return incoming;
                 }
                 return adjusted + committed;
+            }
+
+            ShortcutExpansionRules.ModuleCandidate module =
+                    ShortcutExpansionRules.findModuleCandidate(textBefore + committed, getCustomModules(context));
+            if (module != null) {
+                int codePointLength = module.source.codePointCount(0, module.source.length());
+                boolean deleted = connection.deleteSurroundingTextInCodePoints(codePointLength, 0);
+                if (!deleted) {
+                    Log.w(TAG, "InputConnection refused deletion of a complete writing-module match.");
+                    return incoming;
+                }
+                return module.replacement + committed;
             }
 
             ShortcutExpansionRules.ToneCandidate tone =
@@ -228,6 +261,45 @@ public final class ShortcutExpansionRuntime {
         }
     }
 
+
+    private static JSONArray getStoredModules(Context context) {
+        try {
+            String raw = preferences(context).getString(MODULES_KEY, "[]");
+            return new JSONArray(raw == null ? "[]" : raw);
+        } catch (Throwable error) {
+            Log.w(TAG, "Could not read custom writing modules.", error);
+            return new JSONArray();
+        }
+    }
+
+    private static void saveStoredModules(Context context, JSONArray modules) {
+        try {
+            preferences(context).edit()
+                    .putString(MODULES_KEY, modules == null ? "[]" : modules.toString())
+                    .apply();
+        } catch (Throwable error) {
+            Log.e(TAG, "Could not save custom writing modules.", error);
+        }
+    }
+
+    private static List<ShortcutExpansionRules.CustomModule> getCustomModules(Context context) {
+        List<ShortcutExpansionRules.CustomModule> result = new ArrayList<>();
+        JSONArray stored = getStoredModules(context);
+        int limit = Math.min(stored.length(), 30);
+        for (int i = 0; i < limit; i++) {
+            JSONObject item = stored.optJSONObject(i);
+            if (item == null || !item.optBoolean("enabled", true)) continue;
+            try {
+                result.add(ShortcutExpansionRules.compileModule(
+                        item.optString("title", "Módulo " + (i + 1)),
+                        item.optString("code", "")));
+            } catch (Throwable error) {
+                Log.w(TAG, "Skipping invalid custom writing module at index " + i, error);
+            }
+        }
+        return result;
+    }
+
     private static void saveWritingMode(Context context, String mode) {
         if (!MODE_CASUAL.equals(mode) && !MODE_GRAMMATICAL.equals(mode) && !MODE_REFINED.equals(mode)) {
             mode = MODE_CASUAL;
@@ -293,15 +365,6 @@ public final class ShortcutExpansionRuntime {
             installClickListener(list, context, "list");
             addPreference(category, preferenceClass, list);
 
-            Object add = preferenceClass.getConstructor(Context.class).newInstance(context);
-            setPreference(add, "setKey", new Class<?>[]{String.class}, ADD_KEY);
-            setPreference(add, "setTitle", new Class<?>[]{CharSequence.class},
-                    "Adicionar abreviação");
-            setPreference(add, "setSummary", new Class<?>[]{CharSequence.class},
-                    "Cadastre uma abreviação e seu texto de substituição.");
-            installClickListener(add, context, "add");
-            addPreference(category, preferenceClass, add);
-
             Object manage = preferenceClass.getConstructor(Context.class).newInstance(context);
             setPreference(manage, "setKey", new Class<?>[]{String.class}, MANAGE_KEY);
             setPreference(manage, "setTitle", new Class<?>[]{CharSequence.class},
@@ -310,6 +373,24 @@ public final class ShortcutExpansionRuntime {
                     "Edite as regras existentes ou remova uma linha para excluir.");
             installClickListener(manage, context, "manage");
             addPreference(category, preferenceClass, manage);
+
+            Object moduleAdd = preferenceClass.getConstructor(Context.class).newInstance(context);
+            setPreference(moduleAdd, "setKey", new Class<?>[]{String.class}, MODULE_ADD_KEY);
+            setPreference(moduleAdd, "setTitle", new Class<?>[]{CharSequence.class},
+                    "Adicionar módulo personalizado");
+            setPreference(moduleAdd, "setSummary", new Class<?>[]{CharSequence.class},
+                    "Crie um módulo com título e código próprio de reconhecimento de padrões.");
+            installClickListener(moduleAdd, context, "module_add");
+            addPreference(category, preferenceClass, moduleAdd);
+
+            Object moduleManage = preferenceClass.getConstructor(Context.class).newInstance(context);
+            setPreference(moduleManage, "setKey", new Class<?>[]{String.class}, MODULE_MANAGE_KEY);
+            setPreference(moduleManage, "setTitle", new Class<?>[]{CharSequence.class},
+                    "Gerenciar módulos personalizados");
+            setPreference(moduleManage, "setSummary", new Class<?>[]{CharSequence.class},
+                    "Edite título e código, ative, pause ou remova módulos.");
+            installClickListener(moduleManage, context, "module_manage");
+            addPreference(category, preferenceClass, moduleManage);
 
             Object mode = preferenceClass.getConstructor(Context.class).newInstance(context);
             setPreference(mode, "setKey", new Class<?>[]{String.class}, MODE_PREF_KEY);
@@ -400,8 +481,9 @@ public final class ShortcutExpansionRuntime {
                         Context active = settingsContext.get();
                         Context target = active != null ? active : context;
                         if ("list".equals(action)) openListDialog(target);
-                        else if ("add".equals(action)) openAddShortcutDialog(target);
                         else if ("mode".equals(action)) openModePicker(target, preference);
+                        else if ("module_add".equals(action)) openModuleEditor(target, -1);
+                        else if ("module_manage".equals(action)) openModuleManagerDialog(target);
                         else openEditor(target);
                         return Boolean.TRUE;
                     }
@@ -578,6 +660,150 @@ public final class ShortcutExpansionRuntime {
         } catch (Throwable error) {
             settingsDialogVisible = false;
             Log.e(TAG, "Could not open the custom shortcut editor.", error);
+        }
+    }
+
+
+    private static void openModuleEditor(Context context, int editingIndex) {
+        if (context == null || settingsDialogVisible) return;
+        try {
+            JSONArray stored = getStoredModules(context);
+            JSONObject previous = editingIndex >= 0 ? stored.optJSONObject(editingIndex) : null;
+            String oldTitle = previous == null ? "" : previous.optString("title", "");
+            String oldCode = previous == null ? "" : previous.optString("code", "");
+            boolean oldEnabled = previous == null || previous.optBoolean("enabled", true);
+
+            LinearLayout fields = new LinearLayout(context);
+            fields.setOrientation(LinearLayout.VERTICAL);
+            fields.setPadding(24, 8, 24, 4);
+
+            EditText title = new EditText(context);
+            title.setSingleLine(true);
+            title.setHint("Título do módulo (ex.: Cartas antigas do Brasil)");
+            title.setText(oldTitle);
+            fields.addView(title, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            EditText code = new EditText(context);
+            code.setSingleLine(false);
+            code.setMinLines(7);
+            code.setMaxLines(14);
+            code.setTextSize(13);
+            code.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            code.setHint("(?i)\\b(você|cê)\\b => vossa mercê\n(?i)\\b(oi|olá)\\b => salve");
+            code.setText(oldCode);
+            fields.addView(code, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            Switch enabled = new Switch(context);
+            enabled.setText("Módulo ativado");
+            enabled.setChecked(oldEnabled);
+            fields.addView(enabled, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            AlertDialog.Builder builder = new AlertDialog.Builder(context)
+                    .setTitle(editingIndex >= 0 ? "Editar módulo personalizado" : "Adicionar módulo personalizado")
+                    .setMessage("Uma regra por linha: expressão regular => substituição. O módulo só atua depois de espaço ou pontuação. Use $1, $2 etc. para reutilizar grupos capturados. Não é código Java executável.")
+                    .setView(fields)
+                    .setNegativeButton("Cancelar", null)
+                    .setPositiveButton("Salvar", null);
+            if (editingIndex >= 0) builder.setNeutralButton("Excluir", null);
+
+            AlertDialog dialog = builder.create();
+            settingsDialogVisible = true;
+            dialog.setOnDismissListener(d -> settingsDialogVisible = false);
+            dialog.show();
+
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(v -> {
+                String cleanTitle = title.getText().toString().trim();
+                String cleanCode = code.getText().toString();
+                try {
+                    ShortcutExpansionRules.compileModule(cleanTitle, cleanCode);
+                } catch (Throwable error) {
+                    Toast.makeText(context, error.getMessage() == null
+                            ? "Revise o título e o código do módulo." : error.getMessage(),
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+
+                JSONArray current = getStoredModules(context);
+                if (editingIndex < 0 && current.length() >= 30) {
+                    Toast.makeText(context, "Limite de 30 módulos atingido.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                JSONObject saved = new JSONObject();
+                try {
+                    saved.put("title", cleanTitle);
+                    saved.put("code", cleanCode);
+                    saved.put("enabled", enabled.isChecked());
+                    if (editingIndex >= 0 && editingIndex < current.length()) {
+                        current.put(editingIndex, saved);
+                    } else {
+                        current.put(saved);
+                    }
+                } catch (Throwable error) {
+                    Toast.makeText(context, "Não foi possível salvar o módulo.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                saveStoredModules(context, current);
+                Toast.makeText(context, "Módulo salvo.", Toast.LENGTH_SHORT).show();
+                dialog.dismiss();
+            });
+
+            if (editingIndex >= 0) {
+                dialog.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                    JSONArray current = getStoredModules(context);
+                    JSONArray kept = new JSONArray();
+                    for (int i = 0; i < current.length(); i++) {
+                        if (i != editingIndex) kept.put(current.opt(i));
+                    }
+                    saveStoredModules(context, kept);
+                    Toast.makeText(context, "Módulo removido.", Toast.LENGTH_SHORT).show();
+                    dialog.dismiss();
+                });
+            }
+        } catch (Throwable error) {
+            settingsDialogVisible = false;
+            Log.e(TAG, "Could not open the custom writing-module editor.", error);
+        }
+    }
+
+    private static void openModuleManagerDialog(Context context) {
+        if (context == null || settingsDialogVisible) return;
+        try {
+            JSONArray modules = getStoredModules(context);
+            if (modules.length() == 0) {
+                new AlertDialog.Builder(context)
+                        .setTitle("Módulos personalizados")
+                        .setMessage("Nenhum módulo cadastrado. Use “Adicionar módulo personalizado” para criar o primeiro.")
+                        .setPositiveButton("Fechar", null)
+                        .show();
+                return;
+            }
+
+            String[] labels = new String[modules.length()];
+            for (int i = 0; i < modules.length(); i++) {
+                JSONObject item = modules.optJSONObject(i);
+                String title = item == null ? "Módulo " + (i + 1) : item.optString("title", "Módulo " + (i + 1));
+                boolean active = item == null || item.optBoolean("enabled", true);
+                labels[i] = title + (active ? "  •  Ativado" : "  •  Pausado");
+            }
+
+            AlertDialog dialog = new AlertDialog.Builder(context)
+                    .setTitle("Gerenciar módulos personalizados")
+                    .setItems(labels, (d, which) -> {
+                        d.dismiss();
+                        new Handler(Looper.getMainLooper()).post(() -> openModuleEditor(context, which));
+                    })
+                    .setNegativeButton("Fechar", null)
+                    .create();
+            settingsDialogVisible = true;
+            dialog.setOnDismissListener(d -> settingsDialogVisible = false);
+            dialog.show();
+        } catch (Throwable error) {
+            settingsDialogVisible = false;
+            Log.e(TAG, "Could not open the custom writing-module list.", error);
         }
     }
 

@@ -1,6 +1,8 @@
 package app.keyboard.layout.runtime;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -29,6 +31,41 @@ final class ShortcutExpansionRules {
         final String replacement;
 
         ToneCandidate(int start, int end, String source, String replacement) {
+            this.start = start;
+            this.end = end;
+            this.source = source;
+            this.replacement = replacement;
+        }
+    }
+
+
+    static final class CustomRule {
+        final Pattern pattern;
+        final String replacement;
+
+        CustomRule(Pattern pattern, String replacement) {
+            this.pattern = pattern;
+            this.replacement = replacement;
+        }
+    }
+
+    static final class CustomModule {
+        final String title;
+        final List<CustomRule> rules;
+
+        CustomModule(String title, List<CustomRule> rules) {
+            this.title = title;
+            this.rules = rules;
+        }
+    }
+
+    static final class ModuleCandidate {
+        final int start;
+        final int end;
+        final String source;
+        final String replacement;
+
+        ModuleCandidate(int start, int end, String source, String replacement) {
             this.start = start;
             this.end = end;
             this.source = source;
@@ -328,6 +365,107 @@ final class ShortcutExpansionRules {
                 || type == Character.COMBINING_SPACING_MARK
                 || type == Character.ENCLOSING_MARK
                 || type == Character.CONNECTOR_PUNCTUATION;
+    }
+
+
+    /**
+     * Compiles a user-authored declarative module. Each non-empty line is:
+     * regular-expression => replacement
+     * This intentionally does not execute Java, JavaScript, or shell code.
+     */
+    static CustomModule compileModule(String title, String code) {
+        String cleanTitle = title == null ? "" : title.trim();
+        if (cleanTitle.isEmpty() || cleanTitle.length() > 48) {
+            throw new IllegalArgumentException("O título deve ter entre 1 e 48 caracteres.");
+        }
+        if (code == null || code.trim().isEmpty() || code.length() > 4096) {
+            throw new IllegalArgumentException("O código deve conter regras e ter até 4096 caracteres.");
+        }
+
+        List<CustomRule> compiled = new ArrayList<>();
+        String[] lines = code.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i] == null ? "" : lines[i].trim();
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            if (compiled.size() >= 40) {
+                throw new IllegalArgumentException("Cada módulo aceita no máximo 40 regras.");
+            }
+            int separator = line.indexOf("=>");
+            if (separator <= 0 || separator >= line.length() - 2) {
+                throw new IllegalArgumentException("Linha " + (i + 1) + ": use padrão => substituição.");
+            }
+
+            String expression = line.substring(0, separator).trim();
+            String replacement = line.substring(separator + 2).trim();
+            if (expression.isEmpty() || expression.length() > 160 || replacement.isEmpty()
+                    || replacement.length() > 200) {
+                throw new IllegalArgumentException("Linha " + (i + 1) + ": padrão ou substituição inválidos.");
+            }
+            if (expression.contains("(?<=") || expression.contains("(?<!")
+                    || expression.matches(".*\\\\[1-9].*")
+                    || Pattern.compile("\\\\([^)]*[+*][^)]*\\\\)[+*{]").matcher(expression).find()) {
+                throw new IllegalArgumentException("Linha " + (i + 1)
+                        + ": lookbehind, referências retroativas e quantificadores aninhados não são permitidos.");
+            }
+            try {
+                compiled.add(new CustomRule(
+                        Pattern.compile(expression, REGEX_FLAGS),
+                        replacement));
+            } catch (RuntimeException error) {
+                throw new IllegalArgumentException("Expressão inválida na linha " + (i + 1) + ": "
+                        + error.getMessage());
+            }
+        }
+        if (compiled.isEmpty()) {
+            throw new IllegalArgumentException("O módulo não contém nenhuma regra válida.");
+        }
+        return new CustomModule(cleanTitle, compiled);
+    }
+
+    /**
+     * Modules are evaluated only when text ends with a real separator.
+     * A rule must match the very end of the text before that separator.
+     */
+    static ModuleCandidate findModuleCandidate(String text, List<CustomModule> modules) {
+        if (text == null || text.isEmpty() || modules == null || modules.isEmpty()
+                || !hasTrailingSeparator(text)) {
+            return null;
+        }
+
+        int end = text.length();
+        while (end > 0) {
+            int cp = text.codePointBefore(end);
+            if (!isSeparatorCodePoint(cp)) break;
+            end -= Character.charCount(cp);
+        }
+        if (end == 0) return null;
+        String content = text.substring(0, end);
+
+        for (CustomModule module : modules) {
+            if (module == null || module.rules == null) continue;
+            for (CustomRule rule : module.rules) {
+                try {
+                    Matcher matcher = rule.pattern.matcher(content);
+                    if (!matcher.find() || matcher.end() != content.length()) continue;
+                    int start = matcher.start();
+                    String source = content.substring(start);
+                    String replaced = matcher.replaceFirst(rule.replacement);
+                    String replacement = replaced.substring(start);
+                    if (!source.equals(replacement)) {
+                        return new ModuleCandidate(start, end, source, replacement);
+                    }
+                } catch (RuntimeException ignored) {
+                    // A malformed replacement reference skips this rule without touching user text.
+                }
+            }
+        }
+        return null;
+    }
+
+    static boolean hasTrailingSeparator(CharSequence text) {
+        if (text == null || text.length() == 0) return false;
+        int cp = Character.codePointBefore(text, text.length());
+        return isSeparatorCodePoint(cp);
     }
 
     static boolean isValidShortcut(String value) {
