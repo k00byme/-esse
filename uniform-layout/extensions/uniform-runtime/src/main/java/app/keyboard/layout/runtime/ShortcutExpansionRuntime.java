@@ -12,6 +12,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -40,6 +41,7 @@ public final class ShortcutExpansionRuntime {
     private static volatile Map<String, String> shortcutCache;
     private static volatile String shortcutCacheMode;
     private static volatile boolean settingsDialogVisible;
+    private static volatile WeakReference<Context> settingsContext = new WeakReference<>(null);
 
     private ShortcutExpansionRuntime() {}
 
@@ -59,7 +61,7 @@ public final class ShortcutExpansionRuntime {
 
         InputConnection connection = (InputConnection) connectionObject;
         try {
-            Context context = applicationContext();
+            Context context = activeContext();
             if (context == null || !isExpansionEnabled(context)) return incoming;
 
             Map<String, String> mappings = getShortcuts(context);
@@ -245,63 +247,76 @@ public final class ShortcutExpansionRuntime {
 
     /** Adds the list, editor and automatic writing profile controls to Gboard Text correction. */
     public static void attachSettingsPreference(Object fragment, Object preferenceScreen) {
-        try {
-            if (fragment == null) return;
-            Context context = fragmentContext(fragment);
-            if (context == null) return;
+        if (fragment == null || preferenceScreen == null) return;
+        if (!"com.google.android.apps.inputmethod.latin.preference.AutoCorrectionSettingsFragment"
+                .equals(fragment.getClass().getName())) {
+            return;
+        }
 
-            Object screen = preferenceScreen != null
-                    ? preferenceScreen : invoke(fragment, "getPreferenceScreen", new Class<?>[0]);
-            if (screen == null) {
-                Log.w(TAG, "Gboard Text correction PreferenceScreen is not available yet.");
+        try {
+            Context context = fragmentContext(fragment);
+            if (context == null) {
+                Log.w(TAG, "Text correction settings context is unavailable.");
                 return;
             }
 
+            settingsContext = new WeakReference<>(context);
             ClassLoader loader = fragment.getClass().getClassLoader();
             if (loader == null) loader = context.getClassLoader();
             Class<?> preferenceClass = Class.forName("androidx.preference.Preference", true, loader);
-            if (containsPreference(screen, CATEGORY_KEY)) return;
-
             Class<?> categoryClass = Class.forName("androidx.preference.PreferenceCategory", true, loader);
+
+            // In this exact Gboard build, PreferenceGroup.l(CharSequence) is findPreference.
+            Method findPreference = findMethod(preferenceScreen.getClass(), "l", CharSequence.class);
+            if (findPreference == null) {
+                throw new NoSuchMethodException("PreferenceGroup.l(CharSequence)");
+            }
+            if (findPreference.invoke(preferenceScreen, CATEGORY_KEY) != null) return;
+
             Object category = categoryClass.getConstructor(Context.class).newInstance(context);
             setPreference(category, "setKey", new Class<?>[]{String.class}, CATEGORY_KEY);
-            setPreference(category, "setTitle", new Class<?>[]{CharSequence.class}, "Abreviações e modos de escrita");
+            setPreference(category, "setTitle", new Class<?>[]{CharSequence.class},
+                    "Abreviações e modos de escrita");
             setPreference(category, "setSummary", new Class<?>[]{CharSequence.class},
                     "Lista de regras, expansão automática e perfil de escrita.");
-            addPreference(screen, preferenceClass, category);
+            addPreference(preferenceScreen, preferenceClass, category);
 
             Class<?> switchClass = Class.forName("androidx.preference.SwitchPreferenceCompat", true, loader);
             Object enabled = switchClass.getConstructor(Context.class).newInstance(context);
             setPreference(enabled, "setKey", new Class<?>[]{String.class}, ENABLED_KEY);
-            setPreference(enabled, "setTitle", new Class<?>[]{CharSequence.class}, "Ativar expansão automática");
+            setPreference(enabled, "setTitle", new Class<?>[]{CharSequence.class},
+                    "Ativar expansão automática");
             setPreference(enabled, "setSummary", new Class<?>[]{CharSequence.class},
-                    "Expande somente palavras completas ao inserir espaço ou pontuação.");
-            setPreference(enabled, "setPersistent", new Class<?>[]{boolean.class}, false);
+                    "Expande palavras completas somente após espaço ou pontuação.");
             setPreference(enabled, "setChecked", new Class<?>[]{boolean.class}, isExpansionEnabled(context));
-            installChangeListener(enabled, context, preferenceClass);
+            installChangeListener(enabled, context);
             addPreference(category, preferenceClass, enabled);
 
             Object list = preferenceClass.getConstructor(Context.class).newInstance(context);
             setPreference(list, "setKey", new Class<?>[]{String.class}, LIST_KEY);
-            setPreference(list, "setTitle", new Class<?>[]{CharSequence.class}, "Ver lista de abreviações");
+            setPreference(list, "setTitle", new Class<?>[]{CharSequence.class},
+                    "Ver lista de abreviações");
             setPreference(list, "setSummary", new Class<?>[]{CharSequence.class},
-                    "Mostra todas as regras ativas no modo selecionado.");
-            installClickListener(list, context, preferenceClass, "list");
+                    "Mostra as regras ativas no modo selecionado.");
+            installClickListener(list, context, "list");
             addPreference(category, preferenceClass, list);
 
             Object manage = preferenceClass.getConstructor(Context.class).newInstance(context);
             setPreference(manage, "setKey", new Class<?>[]{String.class}, MANAGE_KEY);
-            setPreference(manage, "setTitle", new Class<?>[]{CharSequence.class}, "Gerenciar abreviações");
+            setPreference(manage, "setTitle", new Class<?>[]{CharSequence.class},
+                    "Gerenciar abreviações");
             setPreference(manage, "setSummary", new Class<?>[]{CharSequence.class},
                     "Uma regra por linha: abreviação = texto completo.");
-            installClickListener(manage, context, preferenceClass, "manage");
+            installClickListener(manage, context, "manage");
             addPreference(category, preferenceClass, manage);
 
             Object mode = preferenceClass.getConstructor(Context.class).newInstance(context);
             setPreference(mode, "setKey", new Class<?>[]{String.class}, MODE_PREF_KEY);
-            setPreference(mode, "setTitle", new Class<?>[]{CharSequence.class}, "Modo automático de escrita");
-            setPreference(mode, "setSummary", new Class<?>[]{CharSequence.class}, modeSummary(getWritingMode(context)));
-            installClickListener(mode, context, preferenceClass, "mode");
+            setPreference(mode, "setTitle", new Class<?>[]{CharSequence.class},
+                    "Modo automático de escrita");
+            setPreference(mode, "setSummary", new Class<?>[]{CharSequence.class},
+                    modeSummary(getWritingMode(context)));
+            installClickListener(mode, context, "mode");
             addPreference(category, preferenceClass, mode);
 
             Log.i(TAG, "Shortcut list, editor and writing modes attached to Gboard Text correction.");
@@ -311,82 +326,91 @@ public final class ShortcutExpansionRuntime {
     }
 
     private static Context fragmentContext(Object fragment) {
-        if (fragment != null) {
-            for (String name : new String[]{"getContext", "getActivity"}) {
-                try {
-                    Method method = findMethod(fragment.getClass(), name);
-                    Object value = method == null ? null : method.invoke(fragment);
-                    if (value instanceof Context) return (Context) value;
-                } catch (Throwable ignored) {}
+        try {
+            // Confirmed in the previous working MPP: CommonPreferenceFragment inherits Lad.x().
+            Method getGboardContext = findMethod(fragment.getClass(), "x");
+            if (getGboardContext != null) {
+                Object context = getGboardContext.invoke(fragment);
+                if (context instanceof Context) return (Context) context;
             }
+            Method getContext = findMethod(fragment.getClass(), "getContext");
+            if (getContext != null) {
+                Object context = getContext.invoke(fragment);
+                if (context instanceof Context) return (Context) context;
+            }
+            Method getActivity = findMethod(fragment.getClass(), "getActivity");
+            if (getActivity != null) {
+                Object context = getActivity.invoke(fragment);
+                if (context instanceof Context) return (Context) context;
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "Could not get the Text correction settings context.", error);
         }
-        return applicationContext();
+        return null;
     }
 
     private static boolean containsPreference(Object screen, String key) {
         try {
-            Method count = findMethod(screen.getClass(), "getPreferenceCount");
-            Method get = findMethod(screen.getClass(), "getPreference", int.class);
-            if (count == null || get == null) return false;
-            int size = ((Number) count.invoke(screen)).intValue();
-            for (int i = 0; i < size; i++) {
-                Object preference = get.invoke(screen, i);
-                Object existing = invoke(preference, "getKey", new Class<?>[0]);
-                if (key.equals(existing)) return true;
-            }
-        } catch (Throwable ignored) {}
-        return false;
+            Method find = findMethod(screen.getClass(), "l", CharSequence.class);
+            return find != null && find.invoke(screen, key) != null;
+        } catch (Throwable error) {
+            Log.w(TAG, "Could not look up existing Gboard preference " + key, error);
+            return false;
+        }
     }
 
     private static void addPreference(Object group, Class<?> preferenceClass, Object preference) throws Exception {
-        for (Class<?> type = group.getClass(); type != null; type = type.getSuperclass()) {
-            for (Method method : type.getDeclaredMethods()) {
-                if (!"addPreference".equals(method.getName()) || method.getParameterTypes().length != 1) continue;
-                if (!method.getParameterTypes()[0].isAssignableFrom(preferenceClass)) continue;
-                method.setAccessible(true);
-                method.invoke(group, preference);
-                return;
-            }
-        }
-        throw new NoSuchMethodException("PreferenceGroup.addPreference");
+        Method add = findMethod(group.getClass(), "an", preferenceClass);
+        if (add == null) throw new NoSuchMethodException("PreferenceGroup.an(Preference)");
+        add.invoke(group, preference);
     }
 
-    private static void installChangeListener(Object preference, Context context, Class<?> preferenceClass)
-            throws Exception {
-        ClassLoader loader = preferenceClass.getClassLoader();
-        Class<?> listenerType = Class.forName(
-                "androidx.preference.Preference$OnPreferenceChangeListener", true, loader);
-        InvocationHandler handler = (proxy, method, args) -> {
-            if ("onPreferenceChange".equals(method.getName()) && args != null && args.length > 1) {
-                saveExpansionEnabled(context, Boolean.TRUE.equals(args[1]));
-                return Boolean.TRUE;
-            }
-            return proxyObjectMethod(proxy, method, args);
-        };
-        Object listener = Proxy.newProxyInstance(loader, new Class<?>[]{listenerType}, handler);
-        Method setter = findMethod(preference.getClass(), "setOnPreferenceChangeListener", listenerType);
-        if (setter == null) throw new NoSuchMethodException("setOnPreferenceChangeListener");
-        setter.invoke(preference, listener);
+    private static void installChangeListener(Object preference, Context context) throws Exception {
+        // This Gboard build R8-renames AndroidX's listener interface to chp
+        // and stores it in Preference.n. These are the names used by the old working MPP.
+        Class<?> listenerType = Class.forName("chp");
+        Object listener = Proxy.newProxyInstance(
+                listenerType.getClassLoader(),
+                new Class<?>[]{listenerType},
+                (proxy, method, args) -> {
+                    if ("i".equals(method.getName()) && args != null && args.length == 1) {
+                        saveExpansionEnabled(context, Boolean.TRUE.equals(args[0]));
+                        return Boolean.TRUE;
+                    }
+                    if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
+                    if ("equals".equals(method.getName())) return args != null && args.length == 1 && proxy == args[0];
+                    if ("toString".equals(method.getName())) return "GboardShortcutEnabledChangeListener";
+                    return Boolean.FALSE;
+                });
+        Field field = findField(preference.getClass(), "n");
+        if (field == null) throw new NoSuchFieldException("Preference.n (OnPreferenceChangeListener)");
+        field.set(preference, listener);
     }
 
-    private static void installClickListener(
-            Object preference, Context context, Class<?> preferenceClass, String action) throws Exception {
-        ClassLoader loader = preferenceClass.getClassLoader();
-        Class<?> listenerType = Class.forName(
-                "androidx.preference.Preference$OnPreferenceClickListener", true, loader);
-        InvocationHandler handler = (proxy, method, args) -> {
-            if ("onPreferenceClick".equals(method.getName())) {
-                if ("list".equals(action)) openListDialog(context);
-                else if ("manage".equals(action)) openEditor(context);
-                else if ("mode".equals(action)) openModePicker(context, preference);
-                return Boolean.TRUE;
-            }
-            return proxyObjectMethod(proxy, method, args);
-        };
-        Object listener = Proxy.newProxyInstance(loader, new Class<?>[]{listenerType}, handler);
-        Method setter = findMethod(preference.getClass(), "setOnPreferenceClickListener", listenerType);
-        if (setter == null) throw new NoSuchMethodException("setOnPreferenceClickListener");
-        setter.invoke(preference, listener);
+    private static void installClickListener(Object preference, Context context, String action) throws Exception {
+        // This Gboard build R8-renames AndroidX's click interface to chq
+        // and stores the callback in Preference.o. The old MPP used this exact hook.
+        Class<?> listenerType = Class.forName("chq");
+        Object listener = Proxy.newProxyInstance(
+                listenerType.getClassLoader(),
+                new Class<?>[]{listenerType},
+                (proxy, method, args) -> {
+                    if ("b".equals(method.getName())) {
+                        Context active = settingsContext.get();
+                        Context target = active != null ? active : context;
+                        if ("list".equals(action)) openListDialog(target);
+                        else if ("mode".equals(action)) openModePicker(target, preference);
+                        else openEditor(target);
+                        return Boolean.TRUE;
+                    }
+                    if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
+                    if ("equals".equals(method.getName())) return args != null && args.length == 1 && proxy == args[0];
+                    if ("toString".equals(method.getName())) return "GboardShortcutPreferenceClickListener";
+                    return Boolean.FALSE;
+                });
+        Field field = findField(preference.getClass(), "o");
+        if (field == null) throw new NoSuchFieldException("Preference.o (OnPreferenceClickListener)");
+        field.set(preference, listener);
     }
 
     private static Object proxyObjectMethod(Object proxy, Method method, Object[] args) {
@@ -501,12 +525,19 @@ public final class ShortcutExpansionRuntime {
     }
 
     private static void setPreference(Object preference, String name, Class<?>[] parameters, Object value) {
-        Method method = findMethod(preference.getClass(), name, parameters);
-        if (method == null) throw new IllegalStateException("Missing preference method: " + name);
+        String obfuscated;
+        if ("setKey".equals(name)) obfuscated = "P";
+        else if ("setTitle".equals(name)) obfuscated = "V";
+        else if ("setSummary".equals(name)) obfuscated = "n";
+        else if ("setChecked".equals(name)) obfuscated = "k";
+        else throw new IllegalArgumentException("Unsupported preference setter: " + name);
         try {
+            Method method = findMethod(preference.getClass(), obfuscated, parameters);
+            if (method == null) throw new NoSuchMethodException(
+                    preference.getClass().getName() + "." + obfuscated);
             method.invoke(preference, value);
         } catch (Throwable error) {
-            throw new IllegalStateException("Could not call preference method: " + name, error);
+            throw new IllegalStateException("Could not set Gboard preference property " + name, error);
         }
     }
 
@@ -521,14 +552,25 @@ public final class ShortcutExpansionRuntime {
         }
     }
 
-    private static Method findMethod(Class<?> type, String name, Class<?>... parameters) {
+    private static Field findField(Class<?> type, String name) {
         for (Class<?> current = type; current != null; current = current.getSuperclass()) {
             try {
-                Method method = current.getDeclaredMethod(name, parameters);
-                method.setAccessible(true);
-                return method;
-            } catch (Throwable ignored) {}
+                Field field = current.getDeclaredField(name);
+                field.setAccessible(true);
+                return field;
+            } catch (NoSuchFieldException ignored) {
+            } catch (Throwable error) {
+                Log.w(TAG, "Could not access preference field " + name, error);
+                return null;
+            }
         }
         return null;
     }
+
+    private static Context activeContext() {
+        Context context = settingsContext.get();
+        return context != null ? context : applicationContext();
+    }
+
+    private static Method findMethod(Class<?> type, String name, Class<?>... parameters)
 }
