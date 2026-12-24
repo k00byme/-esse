@@ -1,0 +1,10 @@
+*.iml
+.gradle/
+build/
+**/build/
+local.properties
+*.apk
+*.xapk
+*.dex
+*.mpp
+.idea/
