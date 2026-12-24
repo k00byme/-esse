@@ -93,19 +93,6 @@ val gboardShortcutExpansionPatch = bytecodePatch(
             "invoke-static {p0, p1}, Lapp/keyboard/layout/runtime/ShortcutExpansionRuntime;->attachSettingsPreference(Ljava/lang/Object;Ljava/lang/Object;)V",
         )
 
-        // Concrete Gboard Text correction page: retry using its live PreferenceScreen.
-        val textCorrectionPage = Fingerprint(
-            definingClass = "Lcom/google/android/apps/inputmethod/latin/preference/AutoCorrectionSettingsFragment;",
-            name = "ac",
-            returnType = "V",
-            parameters = emptyList(),
-        )
-        check(textCorrectionPage.method.implementation != null) {
-            "AutoCorrectionSettingsFragment settings hook has no implementation"
-        }
-        textCorrectionPage.method.addInstructions(
-            0,
-            "invoke-static {p0}, Lapp/keyboard/layout/runtime/ShortcutExpansionRuntime;->attachSettingsPreferenceFromFragment(Ljava/lang/Object;)V",
-        )
+
     }
 }

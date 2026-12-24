@@ -123,11 +123,7 @@ public final class ShortcutExpansionRuntime {
         }
     }
 
-    /** Second settings entry point, used by the concrete Gboard Text correction fragment. */
-    public static void attachSettingsPreferenceFromFragment(Object fragment) {
-        Object screen = invoke(fragment, "getPreferenceScreen", new Class<?>[0]);
-        attachSettingsPreference(fragment, screen);
-    }
+
 
     private static Context applicationContext() {
         try {
