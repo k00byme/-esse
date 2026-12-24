@@ -30,8 +30,8 @@ jobs:
       - name: Build clean uniform-layout Morphe bundle
         run: gradle -p uniform-layout buildAndroid --no-daemon --console=plain --stacktrace
         env:
-          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
-          GITHUB_ACTOR: \${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
       - name: Upload the single .mpp bundle
         uses: actions/upload-artifact@v4
         with:
