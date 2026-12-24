@@ -49,3 +49,50 @@ val gboardSourceKeyMappingRemapPatch = bytecodePatch(
         )
     }
 }
+
+/**
+ * Expands only an exact standalone shortcut at Gboard's commit boundary.
+ * This hook is independent of keyboard geometry and source-key remapping.
+ */
+val gboardShortcutExpansionPatch = bytecodePatch(
+    name = "Portuguese Shortcut Expansion",
+    description = "Expands exact standalone shortcuts on word commit or separator input, preserves capitalization, and never rewrites a suffix inside a longer word.",
+    default = true,
+) {
+    compatibleWith(gboardCompatibility)
+    extendWith("extensions/uniform-runtime/uniform-runtime.mpe")
+
+    execute {
+        val commitText = Fingerprint(
+            definingClass = "Lpdd;",
+            name = "f",
+            returnType = "V",
+            parameters = listOf(
+                "Landroid/view/inputmethod/InputConnection;",
+                "Ljava/lang/CharSequence;",
+                "I",
+            ),
+        )
+        check(commitText.method.implementation != null) {
+            "InputConnectionUtil.commitText has no implementation"
+        }
+        commitText.method.addInstructions(
+            0,
+            "invoke-static {p0, p1}, Lapp/keyboard/layout/runtime/ShortcutExpansionRuntime;->expandBeforeCommit(Ljava/lang/Object;Ljava/lang/CharSequence;)Ljava/lang/CharSequence;\nmove-result-object p1",
+        )
+
+        val settings = Fingerprint(
+            definingClass = "Lcom/google/android/libraries/inputmethod/preferencewidgets/CommonPreferenceFragment;",
+            name = "az",
+            returnType = "V",
+            parameters = listOf("Landroidx/preference/PreferenceScreen;"),
+        )
+        check(settings.method.implementation != null) {
+            "CommonPreferenceFragment preference hook has no implementation"
+        }
+        settings.method.addInstructions(
+            0,
+            "invoke-static {p0, p1}, Lapp/keyboard/layout/runtime/ShortcutExpansionRuntime;->attachSettingsPreference(Ljava/lang/Object;Ljava/lang/Object;)V",
+        )
+    }
+}
