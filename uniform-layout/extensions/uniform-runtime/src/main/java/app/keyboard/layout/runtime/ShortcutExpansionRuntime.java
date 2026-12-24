@@ -568,5 +568,18 @@ public final class ShortcutExpansionRuntime {
         return context != null ? context : applicationContext();
     }
 
-    private static Method findMethod(Class<?> type, String name, Class<?>... parameters)
+    private static Method findMethod(Class<?> type, String name, Class<?>... parameters) {
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            try {
+                Method method = current.getDeclaredMethod(name, parameters);
+                method.setAccessible(true);
+                return method;
+            } catch (NoSuchMethodException ignored) {
+            } catch (Throwable error) {
+                Log.w(TAG, "Could not access method " + name, error);
+                return null;
+            }
+        }
+        return null;
+    }
 }
