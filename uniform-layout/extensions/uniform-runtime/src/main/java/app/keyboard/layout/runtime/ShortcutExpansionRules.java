@@ -51,29 +51,29 @@ final class ShortcutExpansionRules {
         return result.toString();
     }
 
-    /** Accepts one whole token, optionally surrounded by whitespace/punctuation. */
-    static Candidate findSingleTokenCandidate(String text, Map<String, String> mappings) {
+    /**
+     * Finds only the final complete word when the same commit also contains a
+     * trailing separator. A bare token is deliberately never eligible here:
+     * Gboard sends ordinary key input through commitText too.
+     */
+    static Candidate findTrailingWordCandidate(String text, Map<String, String> mappings) {
         if (text == null || text.isEmpty() || mappings == null || mappings.isEmpty()) return null;
-        int start = -1, end = -1;
-        boolean inside = false, finished = false;
-        for (int offset = 0; offset < text.length();) {
-            int cp = text.codePointAt(offset);
-            int next = offset + Character.charCount(cp);
-            if (isWordCodePoint(cp)) {
-                if (!inside) {
-                    if (finished) return null;
-                    start = offset;
-                    inside = true;
-                }
-            } else if (inside) {
-                end = offset;
-                inside = false;
-                finished = true;
-            }
-            offset = next;
+        int end = text.length();
+        while (end > 0) {
+            int cp = text.codePointBefore(end);
+            if (!isSeparatorCodePoint(cp)) break;
+            end -= Character.charCount(cp);
         }
-        if (inside) end = text.length();
-        if (start < 0 || end <= start) return null;
+        if (end == text.length() || end == 0) return null;
+
+        int start = end;
+        while (start > 0) {
+            int cp = text.codePointBefore(start);
+            if (!isWordCodePoint(cp)) break;
+            start -= Character.charCount(cp);
+        }
+        if (start == end) return null;
+
         String token = text.substring(start, end);
         String replacement = mappings.get(token.toLowerCase(Locale.ROOT));
         if (replacement == null || replacement.trim().isEmpty()) return null;
@@ -117,20 +117,23 @@ final class ShortcutExpansionRules {
         if (text == null || text.length() == 0) return false;
         for (int offset = 0; offset < text.length();) {
             int cp = Character.codePointAt(text, offset);
-            if (isWordCodePoint(cp)) return false;
-            int type = Character.getType(cp);
-            boolean separator = Character.isWhitespace(cp)
-                    || type == Character.CONNECTOR_PUNCTUATION
-                    || type == Character.DASH_PUNCTUATION
-                    || type == Character.START_PUNCTUATION
-                    || type == Character.END_PUNCTUATION
-                    || type == Character.OTHER_PUNCTUATION
-                    || type == Character.INITIAL_QUOTE_PUNCTUATION
-                    || type == Character.FINAL_QUOTE_PUNCTUATION;
-            if (!separator) return false;
+            if (!isSeparatorCodePoint(cp)) return false;
             offset += Character.charCount(cp);
         }
         return true;
+    }
+
+    static boolean isSeparatorCodePoint(int cp) {
+        if (isWordCodePoint(cp)) return false;
+        int type = Character.getType(cp);
+        return Character.isWhitespace(cp)
+                || type == Character.CONNECTOR_PUNCTUATION
+                || type == Character.DASH_PUNCTUATION
+                || type == Character.START_PUNCTUATION
+                || type == Character.END_PUNCTUATION
+                || type == Character.OTHER_PUNCTUATION
+                || type == Character.INITIAL_QUOTE_PUNCTUATION
+                || type == Character.FINAL_QUOTE_PUNCTUATION;
     }
 
     static boolean isWordCodePoint(int cp) {
