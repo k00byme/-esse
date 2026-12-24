@@ -1,0 +1,3 @@
+-dontobfuscate
+-keep class app.keyboard.layout.runtime.** { *; }
+-keep class app.keyboard.layout.runtime.**$* { *; }
