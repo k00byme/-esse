@@ -6,6 +6,9 @@ import app.morphe.patcher.patch.AppTarget
 import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.bytecodePatch
 
+import org.jf.dexlib2.iface.instruction.ReferenceInstruction
+import org.jf.dexlib2.iface.reference.MethodReference
+
 private val gboardCompatibility = Compatibility(
     name = "Gboard",
     packageName = "com.google.android.inputmethod.latin",
@@ -73,10 +76,32 @@ val gboardShortcutExpansionPatch = bytecodePatch(
         check(commitText.method.implementation != null) {
             "InputConnectionUtil.commitText has no implementation"
         }
-        commitText.method.addInstructions(
-            0,
-            "invoke-static {p0, p1}, Lapp/keyboard/layout/runtime/ShortcutExpansionRuntime;->expandBeforeCommit(Ljava/lang/Object;Ljava/lang/CharSequence;)Ljava/lang/CharSequence;\nmove-result-object p1",
-        )
+        val method = commitText.method
+        val instructions = method.implementation!!.instructions.toList()
+        val commitCallIndices = instructions.mapIndexedNotNull { index, instruction ->
+            val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+            if (reference != null
+                && reference.definingClass == "Landroid/view/inputmethod/InputConnection;"
+                && reference.name == "commitText"
+                && reference.parameterTypes == listOf("Ljava/lang/CharSequence;", "I")
+                && reference.returnType == "Z"
+            ) index else null
+        }
+        check(commitCallIndices.isNotEmpty()) {
+            "Lpdd;->f não contém chamada a InputConnection.commitText(CharSequence, int); gancho pós-commit não aplicado"
+        }
+
+        // Insert after every real InputConnection.commitText invocation.
+        // Keep move-result adjacent to its invoke instruction.
+        commitCallIndices.asReversed().forEach { index ->
+            val next = instructions.getOrNull(index + 1)
+            val hasMoveResult = next != null && next.opcode.name.startsWith("MOVE_RESULT")
+            val insertionIndex = index + if (hasMoveResult) 2 else 1
+            method.addInstructions(
+                insertionIndex,
+                "invoke-static {p0, p1}, Lapp/keyboard/layout/runtime/ShortcutExpansionRuntime;->expandAfterCommit(Ljava/lang/Object;Ljava/lang/CharSequence;)V",
+            )
+        }
 
         // Base PreferenceFragment hook: the screen already exists as this argument.
         val settingsBase = Fingerprint(
