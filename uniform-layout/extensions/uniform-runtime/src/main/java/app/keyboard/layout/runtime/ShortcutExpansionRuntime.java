@@ -29,6 +29,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.text.Collator;
+import java.util.TreeMap;
 import java.util.Map;
 
 /** Runtime for exact-token Portuguese shortcut expansion and writing profiles. */
@@ -37,6 +39,7 @@ public final class ShortcutExpansionRuntime {
     private static final String PREFS_SUFFIX = "_preferences";
     private static final String ENABLED_KEY = "shortcut_expansion_enabled";
     private static final String MAPPINGS_KEY = "shortcut_mappings";
+    private static final String WORD_RULES_MIGRATED_KEY = "shortcut_word_rules_migrated_v1";
     private static final String MODE_KEY = "shortcut_writing_mode";
     private static final String CATEGORY_KEY = "gboard_custom_shortcuts_category";
     private static final String LIST_KEY = "gboard_custom_shortcuts_list";
@@ -206,7 +209,55 @@ public final class ShortcutExpansionRuntime {
     private static LinkedHashMap<String, String> getStoredShortcuts(Context context) {
         SharedPreferences prefs = preferences(context);
         String raw = prefs.getString(MAPPINGS_KEY, null);
-        return raw == null ? defaultMappings() : ShortcutExpansionRules.parseMappings(raw);
+        LinkedHashMap<String, String> mappings = raw == null
+                ? defaultMappings()
+                : ShortcutExpansionRules.parseMappings(raw);
+
+        if (!prefs.getBoolean(WORD_RULES_MIGRATED_KEY, false)) {
+            // Add legacy built-ins only when the user does not already have
+            // that abbreviation. Existing custom values always take priority.
+            addLegacyWordRules(mappings);
+            prefs.edit()
+                    .putString(MAPPINGS_KEY, ShortcutExpansionRules.formatMappings(mappings))
+                    .putBoolean(WORD_RULES_MIGRATED_KEY, true)
+                    .apply();
+        }
+        return mappings;
+    }
+
+    private static void addLegacyWordRules(LinkedHashMap<String, String> mappings) {
+        // Casual profile
+        putDefault(mappings, "estou", "tô");
+        putDefault(mappings, "está", "tá");
+        putDefault(mappings, "para", "pra");
+        putDefault(mappings, "você", "cê");
+
+        // Grammatical profile
+        putDefault(mappings, "to", "estou");
+        putDefault(mappings, "tô", "estou");
+        putDefault(mappings, "ta", "está");
+        putDefault(mappings, "tá", "está");
+        putDefault(mappings, "cê", "você");
+        putDefault(mappings, "pra", "para");
+        putDefault(mappings, "pro", "para o");
+        putDefault(mappings, "pq", "porque");
+        putDefault(mappings, "q", "que");
+        putDefault(mappings, "tb", "também");
+        putDefault(mappings, "tbm", "também");
+
+        // Refined profile
+        putDefault(mappings, "mto", "muito");
+        putDefault(mappings, "mt", "muito");
+        putDefault(mappings, "dps", "depois");
+        putDefault(mappings, "hj", "hoje");
+        putDefault(mappings, "agr", "agora");
+        putDefault(mappings, "qnd", "quando");
+        putDefault(mappings, "blz", "tudo certo");
+        putDefault(mappings, "vlw", "agradeço");
+    }
+
+    private static void putDefault(LinkedHashMap<String, String> mappings, String key, String value) {
+        if (!mappings.containsKey(key)) mappings.put(key, value);
     }
 
     private static Map<String, String> getShortcuts(Context context) {
@@ -524,7 +575,11 @@ public final class ShortcutExpansionRuntime {
     private static void openListDialog(Context context) {
         if (context == null || settingsDialogVisible) return;
         try {
-            String mappings = ShortcutExpansionRules.formatMappings(getShortcuts(context));
+            Collator ptBr = Collator.getInstance(new Locale("pt", "BR"));
+            ptBr.setStrength(Collator.SECONDARY); // Ignore upper/lowercase, retain accents.
+            Map<String, String> sortedMappings = new TreeMap<>(ptBr);
+            sortedMappings.putAll(getStoredShortcuts(context));
+            String mappings = ShortcutExpansionRules.formatMappings(sortedMappings);
             String value = "Abreviações personalizadas:\n" + mappings
                     + "\n\nRegras do perfil selecionado:\n"
                     + ShortcutExpansionRules.writingModeDescription(getWritingMode(context));
