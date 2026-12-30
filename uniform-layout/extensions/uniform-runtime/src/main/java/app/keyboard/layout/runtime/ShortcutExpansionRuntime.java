@@ -74,7 +74,10 @@ public final class ShortcutExpansionRuntime {
         if (isSettingsDialogShowing()) return;
 
         String inserted = texto.toString();
-        if (!ShortcutExpansionRules.hasTrailingSeparator(inserted)) return;
+        boolean hasSeparator = ShortcutExpansionRules.hasTrailingSeparator(inserted);
+        Log.i(TAG, "KEY_COMMIT route=Lpdd.f text='" + inserted
+                + "' trailingSeparator=" + hasSeparator);
+        if (!hasSeparator) return;
         if (ShortcutExpansionRules.isSeparatorOnly(inserted) && inserted.length() > 1) return;
 
         InputConnection connection = (InputConnection) connectionObject;
@@ -172,6 +175,103 @@ public final class ShortcutExpansionRuntime {
             }
         } catch (Throwable error) {
             Log.w(TAG, "Post-commit shortcut expansion skipped.", error);
+        }
+    }
+
+    /**
+     * Suggestion selection is a separate Gboard path from ordinary typing.
+     * Lpcr.run reaches this method after committing a selected candidate.
+     * Unlike expandAfterCommit, this path intentionally accepts a bare word,
+     * but still checks the complete token around the cursor.
+     */
+    public static void expandAfterSuggestionCommit(Object connectionObject, CharSequence texto) {
+        if (!(connectionObject instanceof InputConnection) || texto == null || texto.length() == 0) {
+            return;
+        }
+
+        String inserted = texto.toString();
+        boolean hasSeparator = ShortcutExpansionRules.hasTrailingSeparator(inserted);
+        Log.i(TAG, "SUGGESTION_COMMIT route=Lpcr.run text='" + inserted
+                + "' trailingSeparator=" + hasSeparator);
+
+        if (isSettingsDialogShowing()) return;
+
+        InputConnection connection = (InputConnection) connectionObject;
+        try {
+            Context context = activeContext();
+            if (context == null || !isExpansionEnabled(context)) return;
+
+            CharSequence before = connection.getTextBeforeCursor(CONTEXT_WINDOW, 0);
+            if (before == null || before.length() == 0) {
+                Log.i(TAG, "SUGGESTION_COMMIT skipped: no text before cursor");
+                return;
+            }
+
+            String textBefore = before.toString();
+            if (!textBefore.endsWith(inserted)) {
+                Log.i(TAG, "SUGGESTION_COMMIT skipped: committed text does not match cursor suffix");
+                return;
+            }
+
+            CharSequence selected = connection.getSelectedText(0);
+            if (selected != null && selected.length() > 0) return;
+
+            int fim = textBefore.length();
+            int sep = fim;
+            while (sep > 0) {
+                int cp = textBefore.codePointBefore(sep);
+                if (!ShortcutExpansionRules.isSeparatorCodePoint(cp)) break;
+                sep -= Character.charCount(cp);
+            }
+            if (sep == 0) return;
+
+            int ini = sep;
+            while (ini > 0) {
+                int cp = textBefore.codePointBefore(ini);
+                if (!ShortcutExpansionRules.isWordCodePoint(cp)) break;
+                ini -= Character.charCount(cp);
+            }
+            if (ini == sep) return;
+            if (ini == 0 && fim >= CONTEXT_WINDOW) {
+                Log.i(TAG, "SUGGESTION_COMMIT skipped: left token boundary is outside context window");
+                return;
+            }
+
+            // The scan above consumes letters, digits and combining marks all
+            // the way to the true boundary. A suffix inside a larger word can
+            // never be treated as an independent abbreviation.
+            String token = textBefore.substring(ini, sep);
+            String replacement = getShortcuts(context).get(token.toLowerCase(Locale.ROOT));
+            Log.i(TAG, "SUGGESTION_COMMIT token='" + token
+                    + "' exactMapping=" + (replacement != null));
+            if (replacement == null || replacement.trim().isEmpty()) return;
+
+            String adjusted = ShortcutExpansionRules.adjustCase(token, replacement);
+            String trailingSeparators = textBefore.substring(sep, fim);
+            String restoreOnFailure = textBefore.substring(ini);
+            String finalText = adjusted + trailingSeparators;
+            int deleteCodePoints = restoreOnFailure.codePointCount(0, restoreOnFailure.length());
+            if (deleteCodePoints <= 0) return;
+
+            connection.beginBatchEdit();
+            try {
+                boolean deleted = connection.deleteSurroundingTextInCodePoints(deleteCodePoints, 0);
+                if (!deleted) {
+                    Log.w(TAG, "Suggestion expansion could not delete the complete selected word.");
+                    return;
+                }
+                boolean committed = connection.commitText(finalText, 1);
+                if (!committed) {
+                    connection.commitText(restoreOnFailure, 1);
+                    Log.w(TAG, "Suggestion expansion commit was refused; original word restored.");
+                } else {
+                    Log.i(TAG, "SUGGESTION_COMMIT expanded exact word '" + token + "'");
+                }
+            } finally {
+                connection.endBatchEdit();
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "Post-suggestion expansion skipped.", error);
         }
     }
 
