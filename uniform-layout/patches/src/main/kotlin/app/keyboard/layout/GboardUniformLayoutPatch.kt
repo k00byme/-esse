@@ -168,7 +168,7 @@ val gboardShortcutExpansionPatch = bytecodePatch(
 
             val next = suggestionInstructions.getOrNull(index + 1)
             val hasMoveResult = next != null && runCatching {
-                zeroArgValue(next, "getOpcode")?.toString()?.contains("MOVE_RESULT") == true
+                zeroArgValue(next, "getOpcode")?.toString()?.contains("MOVE_RESULT", ignoreCase = true) == true
             }.getOrDefault(false)
             val insertionIndex = index + if (hasMoveResult) 2 else 1
             suggestionMethod.addInstructions(insertionIndex, call)
