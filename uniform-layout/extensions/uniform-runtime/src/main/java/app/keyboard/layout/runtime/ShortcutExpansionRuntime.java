@@ -188,18 +188,45 @@ public final class ShortcutExpansionRuntime {
         if (!(connectionObject instanceof InputConnection) || texto == null || texto.length() == 0) {
             return;
         }
-
-        String inserted = texto.toString();
-        boolean hasSeparator = ShortcutExpansionRules.hasTrailingSeparator(inserted);
-        Log.i(TAG, "SUGGESTION_COMMIT route=Lpcr.run text='" + inserted
-                + "' trailingSeparator=" + hasSeparator);
-
         if (isSettingsDialogShowing()) return;
+
+        // Gboard may commit a suggestion with surrounding spaces or punctuation.
+        // Normalize only the outer separators; the remaining candidate must be
+        // one complete word, never a suffix or a phrase.
+        String inserted = texto.toString();
+        int candidateStart = 0;
+        int candidateEnd = inserted.length();
+        while (candidateStart < candidateEnd) {
+            int cp = inserted.codePointAt(candidateStart);
+            if (!ShortcutExpansionRules.isSeparatorCodePoint(cp)) break;
+            candidateStart += Character.charCount(cp);
+        }
+        while (candidateEnd > candidateStart) {
+            int cp = inserted.codePointBefore(candidateEnd);
+            if (!ShortcutExpansionRules.isSeparatorCodePoint(cp)) break;
+            candidateEnd -= Character.charCount(cp);
+        }
+        if (candidateStart >= candidateEnd) {
+            Log.i(TAG, "SUGGESTION_COMMIT skipped: empty candidate after separator trim");
+            return;
+        }
+        String expectedToken = inserted.substring(candidateStart, candidateEnd);
+        for (int offset = 0; offset < expectedToken.length();) {
+            int cp = expectedToken.codePointAt(offset);
+            if (!ShortcutExpansionRules.isWordCodePoint(cp)) {
+                Log.i(TAG, "SUGGESTION_COMMIT skipped: candidate is not one word");
+                return;
+            }
+            offset += Character.charCount(cp);
+        }
 
         InputConnection connection = (InputConnection) connectionObject;
         try {
             Context context = activeContext();
-            if (context == null || !isExpansionEnabled(context)) return;
+            if (context == null || !isExpansionEnabled(context)) {
+                Log.i(TAG, "SUGGESTION_COMMIT skipped: context unavailable or expansion disabled");
+                return;
+            }
 
             CharSequence before = connection.getTextBeforeCursor(CONTEXT_WINDOW, 0);
             if (before == null || before.length() == 0) {
@@ -207,15 +234,13 @@ public final class ShortcutExpansionRuntime {
                 return;
             }
 
-            String textBefore = before.toString();
-            if (!textBefore.endsWith(inserted)) {
-                Log.i(TAG, "SUGGESTION_COMMIT skipped: committed text does not match cursor suffix");
+            CharSequence selected = connection.getSelectedText(0);
+            if (selected != null && selected.length() > 0) {
+                Log.i(TAG, "SUGGESTION_COMMIT skipped: editor still has a selection");
                 return;
             }
 
-            CharSequence selected = connection.getSelectedText(0);
-            if (selected != null && selected.length() > 0) return;
-
+            String textBefore = before.toString();
             int fim = textBefore.length();
             int sep = fim;
             while (sep > 0) {
@@ -237,10 +262,18 @@ public final class ShortcutExpansionRuntime {
                 return;
             }
 
-            // The scan above consumes letters, digits and combining marks all
-            // the way to the true boundary. A suffix inside a larger word can
-            // never be treated as an independent abbreviation.
             String token = textBefore.substring(ini, sep);
+            Log.i(TAG, "SUGGESTION_COMMIT candidate='" + expectedToken
+                    + "' editorToken='" + token + "' trailingSeparator=" + (sep < fim));
+
+            // Compare the selected candidate to the complete word in the editor.
+            // This works whether commitText inserted "to", "to ", or " to ".
+            // It also prevents rewriting an unrelated word ending in the same letters.
+            if (!token.equalsIgnoreCase(expectedToken)) {
+                Log.i(TAG, "SUGGESTION_COMMIT skipped: candidate and editor word differ");
+                return;
+            }
+
             String replacement = getShortcuts(context).get(token.toLowerCase(Locale.ROOT));
             Log.i(TAG, "SUGGESTION_COMMIT token='" + token
                     + "' exactMapping=" + (replacement != null));
