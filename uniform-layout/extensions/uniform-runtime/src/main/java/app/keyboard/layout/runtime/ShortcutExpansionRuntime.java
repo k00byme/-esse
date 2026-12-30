@@ -8,6 +8,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
 import android.util.Log;
+import android.view.View;
 import android.view.inputmethod.InputConnection;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -25,6 +26,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.lang.ref.WeakReference;
 import java.util.Collections;
+import java.text.Collator;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -55,7 +57,7 @@ public final class ShortcutExpansionRuntime {
     private static volatile String shortcutCacheMode;
     private static volatile String moduleCacheSource;
     private static volatile List<ShortcutExpansionRules.CustomModule> moduleCache;
-    private static volatile boolean settingsDialogVisible;
+    private static volatile WeakReference<AlertDialog> activeSettingsDialog = new WeakReference<>(null);
     private static volatile WeakReference<Context> settingsContext = new WeakReference<>(null);
 
     private ShortcutExpansionRuntime() {}
@@ -69,7 +71,7 @@ public final class ShortcutExpansionRuntime {
         if (!(connectionObject instanceof InputConnection) || texto == null || texto.length() == 0) {
             return;
         }
-        if (settingsDialogVisible) return;
+        if (isSettingsDialogShowing()) return;
 
         String inserted = texto.toString();
         if (!ShortcutExpansionRules.hasTrailingSeparator(inserted)) return;
@@ -203,10 +205,61 @@ public final class ShortcutExpansionRuntime {
         return MODE_CASUAL;
     }
 
+    private static final String WORD_RULES_MIGRATION_KEY = "shortcut_word_rules_migrated_v1";
+
     private static LinkedHashMap<String, String> getStoredShortcuts(Context context) {
         SharedPreferences prefs = preferences(context);
-        String raw = prefs.getString(MAPPINGS_KEY, null);
-        return raw == null ? defaultMappings() : ShortcutExpansionRules.parseMappings(raw);
+        synchronized (ShortcutExpansionRuntime.class) {
+            String raw = prefs.getString(MAPPINGS_KEY, null);
+            LinkedHashMap<String, String> stored =
+                    raw == null ? defaultMappings() : ShortcutExpansionRules.parseMappings(raw);
+
+            if (!prefs.getBoolean(WORD_RULES_MIGRATION_KEY, false)) {
+                LinkedHashMap<String, String> legacy = legacyWritingWordMappings();
+                for (Map.Entry<String, String> entry : legacy.entrySet()) {
+                    // Existing user entries always win over migrated defaults.
+                    if (!stored.containsKey(entry.getKey())) {
+                        stored.put(entry.getKey(), entry.getValue());
+                    }
+                }
+                prefs.edit()
+                        .putString(MAPPINGS_KEY, ShortcutExpansionRules.formatMappings(stored))
+                        .putBoolean(WORD_RULES_MIGRATION_KEY, true)
+                        .apply();
+            }
+            return stored;
+        }
+    }
+
+    private static LinkedHashMap<String, String> legacyWritingWordMappings() {
+        LinkedHashMap<String, String> result = new LinkedHashMap<>();
+        // Grammatical mode
+        result.put("to", "estou");
+        result.put("tô", "estou");
+        result.put("ta", "está");
+        result.put("tá", "está");
+        result.put("cê", "você");
+        result.put("pra", "para");
+        result.put("pro", "para o");
+        result.put("pq", "porque");
+        result.put("q", "que");
+        result.put("tb", "também");
+        result.put("tbm", "também");
+        // Casual mode
+        result.put("estou", "tô");
+        result.put("está", "tá");
+        result.put("para", "pra");
+        result.put("você", "cê");
+        // Refined mode
+        result.put("mto", "muito");
+        result.put("mt", "muito");
+        result.put("dps", "depois");
+        result.put("hj", "hoje");
+        result.put("agr", "agora");
+        result.put("qnd", "quando");
+        result.put("blz", "tudo certo");
+        result.put("vlw", "agradeço");
+        return result;
     }
 
     private static Map<String, String> getShortcuts(Context context) {
@@ -521,10 +574,87 @@ public final class ShortcutExpansionRuntime {
         return null;
     }
 
-    private static void openListDialog(Context context) {
-        if (context == null || settingsDialogVisible) return;
+    /**
+     * An editor dialog pauses expansion only while the actual dialog and its
+     * decor view are both visible.
+     */
+    private static boolean isSettingsDialogShowing() {
+        AlertDialog dialog = activeSettingsDialog.get();
+        if (dialog == null) return false;
         try {
-            String mappings = ShortcutExpansionRules.formatMappings(getShortcuts(context));
+            if (!dialog.isShowing()) {
+                clearSettingsDialogReference(dialog);
+                return false;
+            }
+            android.view.Window window = dialog.getWindow();
+            View decor = window == null ? null : window.getDecorView();
+            if (decor == null || !decor.isShown()) {
+                clearSettingsDialogReference(dialog);
+                return false;
+            }
+            return true;
+        } catch (Throwable error) {
+            clearSettingsDialogReference(dialog);
+            Log.w(TAG, "Could not inspect the active settings dialog.", error);
+            return false;
+        }
+    }
+
+    private static void trackSettingsDialog(AlertDialog dialog) {
+        if (dialog == null) return;
+        activeSettingsDialog = new WeakReference<>(dialog);
+        dialog.setOnDismissListener(d -> clearSettingsDialogReference(dialog));
+
+        // The window's attached decor retains the dialog only while shown.
+        try {
+            android.view.Window window = dialog.getWindow();
+            View decor = window == null ? null : window.getDecorView();
+            if (decor != null) {
+                View.OnAttachStateChangeListener listener = new View.OnAttachStateChangeListener() {
+                    @Override
+                    public void onViewAttachedToWindow(View view) {}
+
+                    @Override
+                    public void onViewDetachedFromWindow(View view) {
+                        view.removeOnAttachStateChangeListener(this);
+                        clearSettingsDialogReference(dialog);
+                    }
+                };
+                decor.addOnAttachStateChangeListener(listener);
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "Could not observe the settings dialog window.", error);
+        }
+    }
+
+    private static void clearSettingsDialogReference(AlertDialog expected) {
+        if (expected == null || activeSettingsDialog.get() == expected) {
+            activeSettingsDialog = new WeakReference<>(null);
+        }
+    }
+
+    private static void clearSettingsDialogReference() {
+        activeSettingsDialog = new WeakReference<>(null);
+    }
+
+    private static String formatMappingsAlphabetically(Map<String, String> mappings) {
+        List<Map.Entry<String, String>> entries = new ArrayList<>(mappings.entrySet());
+        Collator collator = Collator.getInstance(new Locale("pt", "BR"));
+        // SECONDARY compares accents but ignores upper/lower case.
+        collator.setStrength(Collator.SECONDARY);
+        entries.sort((left, right) -> collator.compare(left.getKey(), right.getKey()));
+
+        LinkedHashMap<String, String> sorted = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : entries) {
+            sorted.put(entry.getKey(), entry.getValue());
+        }
+        return ShortcutExpansionRules.formatMappings(sorted);
+    }
+
+    private static void openListDialog(Context context) {
+        if (context == null || isSettingsDialogShowing()) return;
+        try {
+            String mappings = formatMappingsAlphabetically(getShortcuts(context));
             String value = "Abreviações personalizadas:\n" + mappings
                     + "\n\nRegras do perfil selecionado:\n"
                     + ShortcutExpansionRules.writingModeDescription(getWritingMode(context));
@@ -544,11 +674,10 @@ public final class ShortcutExpansionRuntime {
                     .setView(scroll)
                     .setPositiveButton("Fechar", null)
                     .create();
-            settingsDialogVisible = true;
-            dialog.setOnDismissListener(d -> settingsDialogVisible = false);
-            dialog.show();
+            trackSettingsDialog(dialog);
+                        dialog.show();
         } catch (Throwable error) {
-            settingsDialogVisible = false;
+            clearSettingsDialogReference();
             Log.e(TAG, "Could not open the shortcut list.", error);
         }
     }
@@ -558,7 +687,7 @@ public final class ShortcutExpansionRuntime {
     }
 
     private static void openModePicker(Context context, Object preference) {
-        if (context == null || settingsDialogVisible) return;
+        if (context == null || isSettingsDialogShowing()) return;
         try {
             String[] labels = {"Casual", "Gramatical", "Refinado"};
             String[] values = {MODE_CASUAL, MODE_GRAMMATICAL, MODE_REFINED};
@@ -579,17 +708,16 @@ public final class ShortcutExpansionRuntime {
                     })
                     .setNegativeButton("Cancelar", null)
                     .create();
-            settingsDialogVisible = true;
-            dialog.setOnDismissListener(d -> settingsDialogVisible = false);
-            dialog.show();
+            trackSettingsDialog(dialog);
+                        dialog.show();
         } catch (Throwable error) {
-            settingsDialogVisible = false;
+            clearSettingsDialogReference();
             Log.e(TAG, "Could not open the writing-mode selector.", error);
         }
     }
 
     private static void openEditor(Context context) {
-        if (context == null || settingsDialogVisible) return;
+        if (context == null || isSettingsDialogShowing()) return;
         try {
             EditText editor = new EditText(context);
             editor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -611,18 +739,17 @@ public final class ShortcutExpansionRuntime {
                         Toast.makeText(context, "Abreviações salvas", Toast.LENGTH_SHORT).show();
                     })
                     .create();
-            settingsDialogVisible = true;
-            dialog.setOnDismissListener(d -> settingsDialogVisible = false);
-            dialog.show();
+            trackSettingsDialog(dialog);
+                        dialog.show();
         } catch (Throwable error) {
-            settingsDialogVisible = false;
+            clearSettingsDialogReference();
             Log.e(TAG, "Could not open the custom shortcut editor.", error);
         }
     }
 
 
     private static void openModuleEditor(Context context, int editingIndex) {
-        if (context == null || settingsDialogVisible) return;
+        if (context == null || isSettingsDialogShowing()) return;
         try {
             JSONArray stored = getStoredModules(context);
             JSONObject previous = editingIndex >= 0 ? stored.optJSONObject(editingIndex) : null;
@@ -668,9 +795,8 @@ public final class ShortcutExpansionRuntime {
             if (editingIndex >= 0) builder.setNeutralButton("Excluir", null);
 
             AlertDialog dialog = builder.create();
-            settingsDialogVisible = true;
-            dialog.setOnDismissListener(d -> settingsDialogVisible = false);
-            dialog.show();
+            trackSettingsDialog(dialog);
+                        dialog.show();
 
             dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(v -> {
                 String cleanTitle = title.getText().toString().trim();
@@ -721,21 +847,23 @@ public final class ShortcutExpansionRuntime {
                 });
             }
         } catch (Throwable error) {
-            settingsDialogVisible = false;
+            clearSettingsDialogReference();
             Log.e(TAG, "Could not open the custom writing-module editor.", error);
         }
     }
 
     private static void openModuleManagerDialog(Context context) {
-        if (context == null || settingsDialogVisible) return;
+        if (context == null || isSettingsDialogShowing()) return;
         try {
             JSONArray modules = getStoredModules(context);
             if (modules.length() == 0) {
-                new AlertDialog.Builder(context)
+                AlertDialog emptyDialog = new AlertDialog.Builder(context)
                         .setTitle("Módulos personalizados")
                         .setMessage("Nenhum módulo cadastrado. Use “Adicionar módulo personalizado” para criar o primeiro.")
                         .setPositiveButton("Fechar", null)
-                        .show();
+                        .create();
+                trackSettingsDialog(emptyDialog);
+                emptyDialog.show();
                 return;
             }
 
@@ -755,11 +883,10 @@ public final class ShortcutExpansionRuntime {
                     })
                     .setNegativeButton("Fechar", null)
                     .create();
-            settingsDialogVisible = true;
-            dialog.setOnDismissListener(d -> settingsDialogVisible = false);
-            dialog.show();
+            trackSettingsDialog(dialog);
+                        dialog.show();
         } catch (Throwable error) {
-            settingsDialogVisible = false;
+            clearSettingsDialogReference();
             Log.e(TAG, "Could not open the custom writing-module list.", error);
         }
     }
