@@ -448,6 +448,11 @@ final class ShortcutExpansionRules {
                     Matcher matcher = rule.pattern.matcher(content);
                     if (!matcher.find() || matcher.end() != content.length()) continue;
                     int start = matcher.start();
+                    if (start >= content.length()
+                            || !isWordCodePoint(content.codePointAt(start))
+                            || (start > 0 && isWordCodePoint(content.codePointBefore(start)))) {
+                        continue;
+                    }
                     String source = content.substring(start);
                     String replaced = matcher.replaceFirst(rule.replacement);
                     String replacement = replaced.substring(start);
