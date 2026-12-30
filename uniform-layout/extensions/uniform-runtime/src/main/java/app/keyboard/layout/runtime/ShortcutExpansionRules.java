@@ -202,26 +202,9 @@ final class ShortcutExpansionRules {
             if (phrase != null) return phrase;
         }
 
-        int start = end;
-        while (start > 0) {
-            int cp = text.codePointBefore(start);
-            if (!isWordCodePoint(cp)) break;
-            start -= Character.charCount(cp);
-        }
-        if (start == end) return null;
-
-        String token = text.substring(start, end).toLowerCase(Locale.ROOT);
-        String replacement;
-        if ("casual".equals(mode)) {
-            replacement = casualWordReplacement(token);
-        } else {
-            replacement = grammaticalWordReplacement(token);
-            if (replacement == null && "refined".equals(mode)) {
-                replacement = refinedWordReplacement(token);
-            }
-        }
-        return replacement == null ? null
-                : new ToneCandidate(start, end, text.substring(start, end), replacement);
+        // Single-word substitutions live exclusively in the editable shortcut list.
+        // Writing profiles retain phrase-level rules only.
+        return null;
     }
 
     private static ToneCandidate findRule(String content, Rule[] rules) {
@@ -236,47 +219,6 @@ final class ShortcutExpansionRules {
             }
         }
         return null;
-    }
-
-    private static String casualWordReplacement(String token) {
-        switch (token) {
-            case "estou": return "tô";
-            case "está": return "tá";
-            case "para": return "pra";
-            case "você": return "cê";
-            default: return null;
-        }
-    }
-
-    private static String grammaticalWordReplacement(String token) {
-        switch (token) {
-            case "to":
-            case "tô": return "estou";
-            case "ta":
-            case "tá": return "está";
-            case "cê": return "você";
-            case "pra": return "para";
-            case "pro": return "para o";
-            case "pq": return "porque";
-            case "q": return "que";
-            case "tb":
-            case "tbm": return "também";
-            default: return null;
-        }
-    }
-
-    private static String refinedWordReplacement(String token) {
-        switch (token) {
-            case "mto":
-            case "mt": return "muito";
-            case "dps": return "depois";
-            case "hj": return "hoje";
-            case "agr": return "agora";
-            case "qnd": return "quando";
-            case "blz": return "tudo certo";
-            case "vlw": return "agradeço";
-            default: return null;
-        }
     }
 
     /** Applies lowercase, Title Case, or ALL CAPS from the shortcut to its expansion. */
