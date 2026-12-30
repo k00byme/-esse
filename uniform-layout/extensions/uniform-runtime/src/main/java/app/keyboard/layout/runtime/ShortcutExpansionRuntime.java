@@ -61,127 +61,117 @@ public final class ShortcutExpansionRuntime {
     private ShortcutExpansionRuntime() {}
 
     /**
-     * Called before Gboard's InputConnectionUtil.commitText.
-     *
-     * A bare word is NEVER expanded at this hook: Gboard also uses commitText
-     * for ordinary key input. Expansion is allowed only when the same commit
-     * contains a trailing separator, or when a separator-only commit arrives
-     * after the complete word is already before the cursor.
+     * Runs only after Gboard has completed InputConnection.commitText.
+     * The complete token is read back from the editor, so a suffix of a
+     * committed suggestion can never be mistaken for a standalone shortcut.
      */
-    public static CharSequence expandBeforeCommit(Object connectionObject, CharSequence incoming) {
-        if (!(connectionObject instanceof InputConnection) || incoming == null || incoming.length() == 0) {
-            return incoming;
+    public static void expandAfterCommit(Object connectionObject, CharSequence texto) {
+        if (!(connectionObject instanceof InputConnection) || texto == null || texto.length() == 0) {
+            return;
         }
-        if (settingsDialogVisible) return incoming;
+        if (settingsDialogVisible) return;
+
+        String inserted = texto.toString();
+        if (!ShortcutExpansionRules.hasTrailingSeparator(inserted)) return;
+        if (ShortcutExpansionRules.isSeparatorOnly(inserted) && inserted.length() > 1) return;
 
         InputConnection connection = (InputConnection) connectionObject;
         try {
             Context context = activeContext();
-            if (context == null || !isExpansionEnabled(context)) return incoming;
-
-            Map<String, String> mappings = getShortcuts(context);
-            String committed = incoming.toString();
-
-            // Do not inspect or rewrite a commit until its final character is a
-            // real separator. Gboard also calls commitText for individual letters.
-            if (ShortcutExpansionRules.hasTrailingSeparator(committed)) {
-                ShortcutExpansionRules.Candidate sameCommit =
-                        ShortcutExpansionRules.findTrailingWordCandidate(committed, mappings);
-                if (sameCommit != null) {
-                    String replacement = ShortcutExpansionRules.adjustCase(
-                            sameCommit.token, sameCommit.replacement);
-                    return committed.substring(0, sameCommit.start)
-                            + replacement + committed.substring(sameCommit.end);
-                }
-
-                ShortcutExpansionRules.ModuleCandidate sameCommitModule =
-                        ShortcutExpansionRules.findModuleCandidate(committed, getCustomModules(context));
-                if (sameCommitModule != null) {
-                    return committed.substring(0, sameCommitModule.start)
-                            + sameCommitModule.replacement
-                            + committed.substring(sameCommitModule.end);
-                }
-
-                ShortcutExpansionRules.ToneCandidate sameCommitTone =
-                        ShortcutExpansionRules.findWritingToneCandidate(committed, getWritingMode(context));
-                if (sameCommitTone != null) {
-                    String replacement = ShortcutExpansionRules.adjustCase(
-                            sameCommitTone.source, sameCommitTone.replacement);
-                    return committed.substring(0, sameCommitTone.start)
-                            + replacement + committed.substring(sameCommitTone.end);
-                }
-            }
-
-            // Ordinary character commits such as "m", "d" or "s" stop here.
-            // Only an actual space/punctuation commit can inspect text before the cursor.
-            if (!ShortcutExpansionRules.isSeparatorOnly(committed)) return incoming;
-
-            CharSequence selected = connection.getSelectedText(0);
-            if (selected != null && selected.length() > 0) return incoming;
+            if (context == null || !isExpansionEnabled(context)) return;
 
             CharSequence before = connection.getTextBeforeCursor(CONTEXT_WINDOW, 0);
-            if (before == null || before.length() == 0) return incoming;
+            if (before == null || before.length() == 0) return;
 
             String textBefore = before.toString();
-            int tokenEnd = textBefore.length();
-            int tokenStart = tokenEnd;
-            while (tokenStart > 0) {
-                int cp = textBefore.codePointBefore(tokenStart);
+            // The hook is placed after commitText. Confirm that the committed
+            // argument is now present at the cursor before touching editor text.
+            if (!textBefore.endsWith(inserted)) return;
+
+            CharSequence selected = connection.getSelectedText(0);
+            if (selected != null && selected.length() > 0) return;
+
+            int fim = textBefore.length();
+            int sep = fim;
+            while (sep > 0) {
+                int cp = textBefore.codePointBefore(sep);
+                if (!ShortcutExpansionRules.isSeparatorCodePoint(cp)) break;
+                sep -= Character.charCount(cp);
+            }
+            if (sep == fim || sep == 0) return;
+            if (sep < fim - inserted.length()) return;
+
+            int ini = sep;
+            while (ini > 0) {
+                int cp = textBefore.codePointBefore(ini);
                 if (!ShortcutExpansionRules.isWordCodePoint(cp)) break;
-                tokenStart -= Character.charCount(cp);
+                ini -= Character.charCount(cp);
             }
-            if (tokenStart == tokenEnd) return incoming;
-            if (tokenStart == 0 && textBefore.length() >= CONTEXT_WINDOW) {
-                // The left edge may be a truncated middle of a longer word.
-                return incoming;
+            if (ini == sep) return;
+            if (ini == 0 && fim >= CONTEXT_WINDOW) {
+                // The start may be a truncated middle of a longer token.
+                return;
             }
 
-            String token = textBefore.substring(tokenStart, tokenEnd);
-            String replacement = mappings.get(token.toLowerCase(Locale.ROOT));
+            String token = textBefore.substring(ini, sep);
+            String replacement = getShortcuts(context).get(token.toLowerCase(Locale.ROOT));
+            int replaceStart = -1;
+
             if (replacement != null && !replacement.trim().isEmpty()) {
-                String adjusted = ShortcutExpansionRules.adjustCase(token, replacement);
-                if (adjusted.equals(token)) return incoming;
-
-                int codePointLength = token.codePointCount(0, token.length());
-                boolean deleted = connection.deleteSurroundingTextInCodePoints(codePointLength, 0);
-                if (!deleted) {
-                    Log.w(TAG, "InputConnection refused deletion of a complete shortcut.");
-                    return incoming;
+                replaceStart = ini;
+                replacement = ShortcutExpansionRules.adjustCase(token, replacement);
+            } else {
+                ShortcutExpansionRules.ModuleCandidate module =
+                        ShortcutExpansionRules.findModuleCandidate(textBefore, getCustomModules(context));
+                if (module != null && module.end == sep
+                        && (module.start == 0
+                            || !ShortcutExpansionRules.isWordCodePoint(
+                                    textBefore.codePointBefore(module.start)))
+                        && (module.start != 0 || fim < CONTEXT_WINDOW)) {
+                    replaceStart = module.start;
+                    replacement = module.replacement;
+                } else {
+                    ShortcutExpansionRules.ToneCandidate tone =
+                            ShortcutExpansionRules.findWritingToneCandidate(textBefore, getWritingMode(context));
+                    if (tone != null && tone.end == sep
+                            && (tone.start == 0
+                                || !ShortcutExpansionRules.isWordCodePoint(
+                                        textBefore.codePointBefore(tone.start)))
+                            && (tone.start != 0 || fim < CONTEXT_WINDOW)) {
+                        replaceStart = tone.start;
+                        replacement = ShortcutExpansionRules.adjustCase(tone.source, tone.replacement);
+                    }
                 }
-                return adjusted + committed;
             }
 
-            ShortcutExpansionRules.ModuleCandidate module =
-                    ShortcutExpansionRules.findModuleCandidate(textBefore + committed, getCustomModules(context));
-            if (module != null) {
-                int codePointLength = module.source.codePointCount(0, module.source.length());
-                boolean deleted = connection.deleteSurroundingTextInCodePoints(codePointLength, 0);
+            if (replaceStart < 0 || replacement == null || replacement.isEmpty()) return;
+
+            String trailingSeparators = textBefore.substring(sep, fim);
+            String restoreOnFailure = textBefore.substring(replaceStart);
+            String finalText = replacement + trailingSeparators;
+            int deleteCodePoints = restoreOnFailure.codePointCount(0, restoreOnFailure.length());
+            if (deleteCodePoints <= 0) return;
+
+            connection.beginBatchEdit();
+            try {
+                boolean deleted = connection.deleteSurroundingTextInCodePoints(deleteCodePoints, 0);
                 if (!deleted) {
-                    Log.w(TAG, "InputConnection refused deletion of a complete writing-module match.");
-                    return incoming;
+                    Log.w(TAG, "InputConnection refused deletion of a complete shortcut/rule match.");
+                    return;
                 }
-                return module.replacement + committed;
+                boolean committed = connection.commitText(finalText, 1);
+                if (!committed) {
+                    // Best-effort rollback: do not leave the original token deleted.
+                    connection.commitText(restoreOnFailure, 1);
+                    Log.w(TAG, "InputConnection refused the replacement commit.");
+                }
+            } finally {
+                connection.endBatchEdit();
             }
-
-            ShortcutExpansionRules.ToneCandidate tone =
-                    ShortcutExpansionRules.findWritingToneCandidate(textBefore, getWritingMode(context));
-            if (tone == null || tone.end != textBefore.length()) return incoming;
-
-            String adjusted = ShortcutExpansionRules.adjustCase(tone.source, tone.replacement);
-            int codePointLength = tone.source.codePointCount(0, tone.source.length());
-            boolean deleted = connection.deleteSurroundingTextInCodePoints(codePointLength, 0);
-            if (!deleted) {
-                Log.w(TAG, "InputConnection refused deletion of a complete writing-rule match.");
-                return incoming;
-            }
-            return adjusted + committed;
         } catch (Throwable error) {
-            Log.w(TAG, "Shortcut expansion skipped; native commit remains unchanged.", error);
-            return incoming;
+            Log.w(TAG, "Post-commit shortcut expansion skipped.", error);
         }
     }
-
-
 
     private static Context applicationContext() {
         try {
