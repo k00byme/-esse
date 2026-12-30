@@ -29,6 +29,38 @@ val gboardSourceKeyMappingRemapPatch = bytecodePatch(
     extendWith("extensions/uniform-runtime/uniform-runtime.mpe")
 
     execute {
+        val updateSoftKeyViews = Fingerprint(
+            definingClass = "Lpmz;",
+            name = "f",
+            returnType = "V",
+            parameters = listOf("J"),
+        )
+
+        val method = updateSoftKeyViews.method
+        check(method.implementation != null) {
+            "SoftKeyViewsMapper.updateSoftKeyViews has no implementation"
+        }
+
+        method.addInstructions(
+            0,
+            "invoke-static {p0}, Lapp/keyboard/layout/runtime/UniformLayoutRuntime;->onMapperStateUpdate(Ljava/lang/Object;)V",
+        )
+    }
+}
+
+/**
+ * Expands only after a real word boundary and adds controls to the native
+ * Text correction page. It never rewrites a bare character commit.
+ */
+val gboardShortcutExpansionPatch = bytecodePatch(
+    name = "Portuguese Shortcut Expansion",
+    description = "Expands typed shortcuts after separators and expands exact whole-word suggestions immediately on selection; includes a visible shortcut list and writing profiles.",
+    default = true,
+) {
+    compatibleWith(gboardCompatibility)
+    extendWith("extensions/uniform-runtime/uniform-runtime.mpe")
+
+    execute {
         fun zeroArgValue(instance: Any, name: String): Any? = runCatching {
             instance.javaClass.methods.firstOrNull {
                 it.name == name && it.parameterCount == 0
@@ -97,38 +129,6 @@ val gboardSourceKeyMappingRemapPatch = bytecodePatch(
             return null
         }
 
-        val updateSoftKeyViews = Fingerprint(
-            definingClass = "Lpmz;",
-            name = "f",
-            returnType = "V",
-            parameters = listOf("J"),
-        )
-
-        val method = updateSoftKeyViews.method
-        check(method.implementation != null) {
-            "SoftKeyViewsMapper.updateSoftKeyViews has no implementation"
-        }
-
-        method.addInstructions(
-            0,
-            "invoke-static {p0}, Lapp/keyboard/layout/runtime/UniformLayoutRuntime;->onMapperStateUpdate(Ljava/lang/Object;)V",
-        )
-    }
-}
-
-/**
- * Expands only after a real word boundary and adds controls to the native
- * Text correction page. It never rewrites a bare character commit.
- */
-val gboardShortcutExpansionPatch = bytecodePatch(
-    name = "Portuguese Shortcut Expansion",
-    description = "Expands typed shortcuts after separators and expands exact whole-word suggestions immediately on selection; includes a visible shortcut list and writing profiles.",
-    default = true,
-) {
-    compatibleWith(gboardCompatibility)
-    extendWith("extensions/uniform-runtime/uniform-runtime.mpe")
-
-    execute {
         val suggestionRun = Fingerprint(
             definingClass = "Lpcr;",
             name = "run",
