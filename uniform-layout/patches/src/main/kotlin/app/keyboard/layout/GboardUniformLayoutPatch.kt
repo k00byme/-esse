@@ -29,6 +29,74 @@ val gboardSourceKeyMappingRemapPatch = bytecodePatch(
     extendWith("extensions/uniform-runtime/uniform-runtime.mpe")
 
     execute {
+        fun zeroArgValue(instance: Any, name: String): Any? = runCatching {
+            instance.javaClass.methods.firstOrNull {
+                it.name == name && it.parameterCount == 0
+            }?.invoke(instance)
+        }.getOrNull()
+
+        fun methodReference(instruction: Any): Any? =
+            zeroArgValue(instruction, "getReference")
+
+        fun referenceValue(reference: Any, name: String): Any? =
+            zeroArgValue(reference, name)
+
+        fun stringList(value: Any?): List<String>? =
+            (value as? Iterable<*>)?.map { it.toString() }
+
+        fun isSuggestionCommitReference(reference: Any?): Boolean {
+            if (reference == null) return false
+            val owner = referenceValue(reference, "getDefiningClass")?.toString()
+            val name = referenceValue(reference, "getName")?.toString()
+            val parameters = stringList(referenceValue(reference, "getParameterTypes"))
+            val returnType = referenceValue(reference, "getReturnType")?.toString()
+
+            val directInputConnectionCommit =
+                owner == "Landroid/view/inputmethod/InputConnection;"
+                    && name == "commitText"
+                    && parameters == listOf("Ljava/lang/CharSequence;", "I")
+                    && returnType == "Z"
+
+            // Lpcr.run may call the existing InputConnectionUtil wrapper rather
+            // than invoking InputConnection directly. Observe both forms.
+            val inputConnectionUtilCommit =
+                owner == "Lpdd;"
+                    && name == "f"
+                    && parameters == listOf(
+                        "Landroid/view/inputmethod/InputConnection;",
+                        "Ljava/lang/CharSequence;",
+                        "I",
+                    )
+                    && returnType == "V"
+
+            return directInputConnectionCommit || inputConnectionUtilCommit
+        }
+
+        fun hasSuggestionCommit(method: Any): Boolean {
+            val implementation = zeroArgValue(method, "getImplementation") ?: return false
+            val instructions = zeroArgValue(implementation, "getInstructions") as? Iterable<*>
+                ?: return false
+            return instructions.any { it != null && isSuggestionCommitReference(methodReference(it)) }
+        }
+
+        fun intValue(instance: Any, name: String): Int? =
+            (zeroArgValue(instance, name) as? Number)?.toInt()
+
+        fun commitRegisters(instruction: Any): Pair<Int, Int>? {
+            // invoke-interface and invoke-static (35c) store explicit registers C/D.
+            val receiver = intValue(instruction, "getRegisterC")
+            val text = intValue(instruction, "getRegisterD")
+            if (receiver != null && text != null) return receiver to text
+
+            // invoke-*/range (3rc) stores a contiguous register range.
+            val start = intValue(instruction, "getStartRegister")
+            val count = intValue(instruction, "getRegisterCount")
+            if (start != null && count != null && count >= 2) {
+                return start to (start + 1)
+            }
+            return null
+        }
+
         val updateSoftKeyViews = Fingerprint(
             definingClass = "Lpmz;",
             name = "f",
@@ -54,13 +122,58 @@ val gboardSourceKeyMappingRemapPatch = bytecodePatch(
  */
 val gboardShortcutExpansionPatch = bytecodePatch(
     name = "Portuguese Shortcut Expansion",
-    description = "Expands exact standalone shortcuts only when a separator confirms the whole word; includes a visible shortcut list and automatic writing profiles.",
+    description = "Expands typed shortcuts after separators and expands exact whole-word suggestions immediately on selection; includes a visible shortcut list and writing profiles.",
     default = true,
 ) {
     compatibleWith(gboardCompatibility)
     extendWith("extensions/uniform-runtime/uniform-runtime.mpe")
 
     execute {
+        val suggestionRun = Fingerprint(
+            definingClass = "Lpcr;",
+            name = "run",
+            returnType = "V",
+            parameters = emptyList(),
+            custom = { candidate, _ -> hasSuggestionCommit(candidate) },
+        )
+        check(suggestionRun.method.implementation != null) {
+            "Lpcr;->run with a commitText call was not found in Gboard 18.5.4"
+        }
+
+        val suggestionMethod = suggestionRun.method
+        val suggestionInstructions = suggestionMethod.implementation!!.instructions.toList()
+        val suggestionCallIndices = suggestionInstructions.mapIndexedNotNull { index, instruction ->
+            val reference = methodReference(instruction) ?: return@mapIndexedNotNull null
+            if (isSuggestionCommitReference(reference)) index else null
+        }
+        check(suggestionCallIndices.isNotEmpty()) {
+            "Lpcr;->run has no InputConnection.commitText or Lpdd;->f call"
+        }
+
+        suggestionCallIndices.asReversed().forEach { index ->
+            val instruction = suggestionInstructions[index]
+            val registers = commitRegisters(instruction)
+                ?: error("Could not read commitText registers in Lpcr;->run")
+            val connectionRegister = registers.first
+            val textRegister = registers.second
+            val call = when {
+                connectionRegister <= 15 && textRegister <= 15 ->
+                    "invoke-static {v$connectionRegister, v$textRegister}, Lapp/keyboard/layout/runtime/ShortcutExpansionRuntime;->expandAfterSuggestionCommit(Ljava/lang/Object;Ljava/lang/CharSequence;)V"
+                textRegister == connectionRegister + 1 ->
+                    "invoke-static/range {v$connectionRegister .. v$textRegister}, Lapp/keyboard/layout/runtime/ShortcutExpansionRuntime;->expandAfterSuggestionCommit(Ljava/lang/Object;Ljava/lang/CharSequence;)V"
+                else -> error(
+                    "Lpcr;->run commitText uses non-contiguous registers above v15; refusing an unsafe hook"
+                )
+            }
+
+            val next = suggestionInstructions.getOrNull(index + 1)
+            val hasMoveResult = next != null && runCatching {
+                zeroArgValue(next, "getOpcode")?.toString()?.contains("MOVE_RESULT") == true
+            }.getOrDefault(false)
+            val insertionIndex = index + if (hasMoveResult) 2 else 1
+            suggestionMethod.addInstructions(insertionIndex, call)
+        }
+
         val commitText = Fingerprint(
             definingClass = "Lpdd;",
             name = "f",
