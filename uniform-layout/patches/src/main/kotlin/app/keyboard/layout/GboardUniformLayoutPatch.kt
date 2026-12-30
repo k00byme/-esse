@@ -6,8 +6,6 @@ import app.morphe.patcher.patch.AppTarget
 import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.bytecodePatch
 
-import org.jf.dexlib2.iface.instruction.ReferenceInstruction
-import org.jf.dexlib2.iface.reference.MethodReference
 
 private val gboardCompatibility = Compatibility(
     name = "Gboard",
@@ -79,12 +77,26 @@ val gboardShortcutExpansionPatch = bytecodePatch(
         val method = commitText.method
         val instructions = method.implementation!!.instructions.toList()
         val commitCallIndices = instructions.mapIndexedNotNull { index, instruction ->
-            val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference
-            if (reference != null
-                && reference.definingClass == "Landroid/view/inputmethod/InputConnection;"
-                && reference.name == "commitText"
-                && reference.parameterTypes == listOf("Ljava/lang/CharSequence;", "I")
-                && reference.returnType == "Z"
+            // Reflect over dexlib's reference instruction without adding a new
+            // compile-time dependency to the Morphe patch module.
+            val reference = runCatching {
+                instruction.javaClass.methods
+                    .firstOrNull { it.name == "getReference" && it.parameterCount == 0 }
+                    ?.invoke(instruction)
+            }.getOrNull() ?: return@mapIndexedNotNull null
+
+            fun referenceValue(name: String): Any? = runCatching {
+                reference.javaClass.methods
+                    .first { it.name == name && it.parameterCount == 0 }
+                    .invoke(reference)
+            }.getOrNull()
+
+            val parameters = (referenceValue("getParameterTypes") as? Iterable<*>)
+                ?.map { it.toString() }
+            if (referenceValue("getDefiningClass") == "Landroid/view/inputmethod/InputConnection;"
+                && referenceValue("getName") == "commitText"
+                && parameters == listOf("Ljava/lang/CharSequence;", "I")
+                && referenceValue("getReturnType") == "Z"
             ) index else null
         }
         check(commitCallIndices.isNotEmpty()) {
